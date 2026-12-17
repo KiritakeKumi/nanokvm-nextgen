@@ -4,7 +4,10 @@ import subprocess
 import sys
 
 patches = Path(sys.argv[1]) / 'pkgs/sg2002/linux-mainline/patches'
-for number in (13, 14, 15, 31, 32, 33, 34, 35, 37, 38):
+# VPSS runs on normal DMA ops so it can import buffers from both devices.
+# Include the session/fabric clock and probe IRQ fixes before enabling it.
+for number in (13, 14, 15, 31, 32, 33, 34, 35, 37, 38,
+               45, 50, 51, 52, 66, 67, 68, 81):
     patch, = patches.glob(f'{number:04}-*.patch')
     text = patch.read_text(encoding='utf-8')
     if number == 13:
@@ -19,6 +22,9 @@ for number in (13, 14, 15, 31, 32, 33, 34, 35, 37, 38):
     print('Applying', patch.name, flush=True)
     subprocess.run(['git', 'apply', '--whitespace=nowarn', '-'],
                    input=text.encode(), check=True)
+
+# A missing or failed fabric clock must stop probe/resume before any MMIO.
+subprocess.run(["git", "apply", str(Path(__file__).resolve().parents[1] / "board/vpss-clocks.patch")], check=True)
 
 # Linux 7.4 takes optional client info before the subdevice state.
 bridge = Path("drivers/media/i2c/lt6911uxe.c")

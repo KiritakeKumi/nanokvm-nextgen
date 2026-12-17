@@ -42,6 +42,8 @@ fetch RevySR/linux "$kernel" linux
     done
     grep -qx CONFIG_VIDEO_CODA=m .config
     grep -qx CONFIG_VIDEO_WAVE4_VPU=m .config
+    grep -qx CONFIG_PM=y .config
+    grep -qx CONFIG_VIDEO_SOPHGO_SG2002_VPSS=m .config
     make -j"$jobs" drivers/media/i2c/lt6911uxe.o drivers/media/platform/sophgo/sg2002-capture.o sophgo/sg2002-nanokvm.dtb
     make -j"$jobs" Image modules
     if [[ ${1:-} == --bridge ]]; then
@@ -56,6 +58,7 @@ fetch RevySR/linux "$kernel" linux
     fi
     make INSTALL_MOD_PATH="$root" INSTALL_MOD_STRIP=1 modules_install
     release=$(make -s kernelrelease)
+    test -f "$root/lib/modules/$release/kernel/drivers/media/platform/sophgo/sg2002-vpss.ko"
     unlink "$root/lib/modules/$release/build" || :
     depmod -b "$root" "$release"
     cp arch/riscv/boot/Image "$w/"

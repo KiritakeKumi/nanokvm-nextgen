@@ -47,6 +47,23 @@
         compatible = "sophgo,sg2002-ddr-top", "syscon";
         reg = <0x0800a000 0x1000>;
     };
+};
+
+/* CSI and VPSS share DMA buffers with the encoders on this noncoherent bus. */
+&{/soc} {
+    vpss@a080000 {
+        compatible = "sophgo,sg2002-vpss";
+        reg = <0x0a080000 0x10000>;
+        interrupt-parent = <&plic>;
+        interrupts = <SOC_PERIPHERAL_IRQ(9) IRQ_TYPE_LEVEL_HIGH>;
+        clocks = <&clk CLK_SRC_VIP_SYS_0>, <&clk CLK_SRC_VIP_SYS_1>,
+                 <&clk CLK_SRC_VIP_SYS_2>, <&clk CLK_IMG_V_VIP>,
+                 <&clk CLK_SC_TOP_VIP>, <&clk CLK_SC_V1_VIP>,
+                 <&clk CLK_AXI_VIP>, <&clk CLK_CFG_REG_VIP>;
+        clock-names = "sys0", "sys1", "sys2", "img_v", "sc_top", "sc_v1",
+                      "axi", "cfg_reg";
+    };
+
     video-capture@a0c2000 {
         compatible = "sophgo,sg2002-csi-capture";
         reg = <0x0a0c2000 0x2000>, <0x0a0d0000 0x1000>,

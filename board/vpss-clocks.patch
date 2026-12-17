@@ -1,0 +1,80 @@
+diff --git a/drivers/media/platform/sophgo/sg2002-vpss.c b/drivers/media/platform/sophgo/sg2002-vpss.c
+index 01b437f..035345b 100644
+--- a/drivers/media/platform/sophgo/sg2002-vpss.c
++++ b/drivers/media/platform/sophgo/sg2002-vpss.c
+@@ -156,12 +156,6 @@ struct vpss_dev {
+ 	int			irq;
+ 	struct clk_bulk_data	*clks;
+ 	int			num_clks;
+-	/* VIP fabric clocks, optional in the DT.  The CSI capture driver
+-	 * owns these and gates them when it stops streaming; a VPSS
+-	 * register write with the fabric clock off stalls the bus
+-	 * silently (single-core store wedge, watchdog reset). */
+-	struct clk		*clk_axi;
+-	struct clk		*clk_cfg_reg;
+ 	bool			clocked;	/* registers are safe to touch */
+ 
+ 	struct mutex		lock;		/* serialises vb2 + job state */
+@@ -997,9 +991,6 @@ static int vpss_runtime_resume(struct device *dev)
+ 	struct vpss_dev *vpss = dev_get_drvdata(dev);
+ 	int ret;
+ 
+-	clk_prepare_enable(vpss->clk_axi);
+-	clk_prepare_enable(vpss->clk_cfg_reg);
+-
+ 	ret = clk_bulk_prepare_enable(vpss->num_clks, vpss->clks);
+ 	if (ret)
+ 		return ret;
+@@ -1016,8 +1007,6 @@ static int vpss_runtime_suspend(struct device *dev)
+ 	WRITE_ONCE(vpss->clocked, false);
+ 	synchronize_irq(vpss->irq);
+ 	clk_bulk_disable_unprepare(vpss->num_clks, vpss->clks);
+-	clk_disable_unprepare(vpss->clk_cfg_reg);
+-	clk_disable_unprepare(vpss->clk_axi);
+ 	return 0;
+ }
+ 
+@@ -1027,6 +1016,8 @@ static const struct dev_pm_ops vpss_pm_ops = {
+ };
+ 
+ static const char * const vpss_clk_names[] = {
++	/* Enable the VIP fabric before accessing the scaler registers. */
++	"axi", "cfg_reg",
+ 	"sys0", "sys1", "sys2", "img_v", "sc_top", "sc_v1",
+ };
+ 
+@@ -1064,24 +1055,12 @@ static int vpss_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
+-	vpss->clk_axi = devm_clk_get_optional(&pdev->dev, "axi");
+-	if (IS_ERR(vpss->clk_axi))
+-		return PTR_ERR(vpss->clk_axi);
+-	vpss->clk_cfg_reg = devm_clk_get_optional(&pdev->dev, "cfg_reg");
+-	if (IS_ERR(vpss->clk_cfg_reg))
+-		return PTR_ERR(vpss->clk_cfg_reg);
+-
+ 	/* Firmware can leave a status bit raised (Sipeed's U-Boot runs a boot
+ 	 * logo), which holds the shared level line high. Clear it with the
+ 	 * clocks on before the handler can run. */
+-	clk_prepare_enable(vpss->clk_axi);
+-	clk_prepare_enable(vpss->clk_cfg_reg);
+ 	ret = clk_bulk_prepare_enable(vpss->num_clks, vpss->clks);
+-	if (ret) {
+-		clk_disable_unprepare(vpss->clk_cfg_reg);
+-		clk_disable_unprepare(vpss->clk_axi);
++	if (ret)
+ 		return ret;
+-	}
+ 	dev_dbg(&pdev->dev, "interrupt status at probe: %#x, mask %#x, enable %#x\n",
+ 		vpss_read(vpss, TOP_INTR_STATUS), vpss_read(vpss, TOP_INTR_MASK),
+ 		vpss_read(vpss, TOP_INTR_ENABLE));
+@@ -1093,8 +1072,6 @@ static int vpss_probe(struct platform_device *pdev)
+ 	dev_dbg(&pdev->dev, "interrupt status after masking: %#x\n",
+ 		vpss_read(vpss, TOP_INTR_STATUS));
+ 	clk_bulk_disable_unprepare(vpss->num_clks, vpss->clks);
+-	clk_disable_unprepare(vpss->clk_cfg_reg);
+-	clk_disable_unprepare(vpss->clk_axi);
+ 
+ 	ret = devm_request_irq(&pdev->dev, vpss->irq, vpss_isr, IRQF_SHARED,
+ 			       dev_name(&pdev->dev), vpss);

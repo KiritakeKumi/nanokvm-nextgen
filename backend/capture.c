@@ -39,16 +39,14 @@ static int call(int fd, unsigned long op, void *arg) {
 
 static int hevc;
 static int camera_fd = -1;
-static int find_device(int encoder) {
-    const char *card = encoder ? (hevc ? "wave4-enc" : "CODA980") : "SG2002 CSI capture";
-    unsigned code = encoder ? (hevc ? V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264) : V4L2_PIX_FMT_UYVY;
+static int find_device(const char *card, enum v4l2_buf_type type, unsigned code) {
     for (int n = 0; n < 64; n++) {
         char path[32];
         snprintf(path, sizeof(path), "/dev/video%d", n);
         int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) continue;
         struct v4l2_capability cap = {0};
-        struct v4l2_fmtdesc fmt = {.type = encoder && hevc ? V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE : V4L2_BUF_TYPE_VIDEO_CAPTURE};
+        struct v4l2_fmtdesc fmt = {.type = type};
         if (!call(fd, VIDIOC_QUERYCAP, &cap) &&
             !strcmp((char *)cap.card, card)) {
             // CODA980 decoder and encoder have the same card name.
@@ -62,7 +60,6 @@ static int find_device(int encoder) {
         }
         close(fd);
     }
-    check(0, encoder ? "encoder unavailable" : "CSI capture unavailable");
     return -1;
 }
 
@@ -172,6 +169,131 @@ static struct v4l2_buffer dequeue(struct queue *q) {
     return b;
 }
 
+struct vpss {
+    int fd;
+    int input[MAX_BUFS], output[MAX_BUFS];
+    unsigned input_bytes, output_bytes;
+    int running;
+};
+
+static void vpss_close(struct vpss *v) {
+    // Closing the mem2mem context returns both queues before either of the
+    // imported buffers can go back to CSI, the CPU or the encoder.
+    close(v->fd);
+    v->fd = -1;
+    for (unsigned i = 0; i < MAX_BUFS; i++) {
+        if (v->input[i] >= 0) close(v->input[i]);
+        if (v->output[i] >= 0) close(v->output[i]);
+    }
+}
+
+static int vpss_format(int fd, enum v4l2_buf_type type, unsigned code,
+                       unsigned stride, unsigned height, unsigned bytes) {
+    struct v4l2_format fmt = {.type = type, .fmt.pix = {
+        .width = W, .height = height, .pixelformat = code, .field = V4L2_FIELD_NONE,
+    }};
+    if (call(fd, VIDIOC_S_FMT, &fmt) < 0) return -1;
+    const struct v4l2_pix_format *pix = &fmt.fmt.pix;
+    if (pix->width != W || pix->height != height || pix->pixelformat != code ||
+        pix->bytesperline != stride || pix->sizeimage != bytes) {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
+}
+
+static int vpss_import_queue(int fd, enum v4l2_buf_type type,
+                             const struct queue *exporter, int *fds) {
+    struct v4l2_requestbuffers req = {
+        .type = type, .count = exporter->count, .memory = V4L2_MEMORY_DMABUF,
+    };
+    if (call(fd, VIDIOC_REQBUFS, &req) < 0) return -1;
+    if (req.count < exporter->count) {
+        errno = ENOBUFS;
+        return -1;
+    }
+    for (unsigned i = 0; i < exporter->count; i++) {
+        struct v4l2_exportbuffer buf = {
+            .type = exporter->type, .index = i, .flags = O_RDWR | O_CLOEXEC,
+        };
+        if (call(exporter->fd, VIDIOC_EXPBUF, &buf) < 0) return -1;
+        fds[i] = buf.fd;
+    }
+    return 0;
+}
+
+static void vpss_open(struct vpss *v, const struct queue *csi,
+                      const struct queue *raw, unsigned height) {
+    const char *enabled = getenv("NANOKVM_VPSS");
+    if (enabled && !strcmp(enabled, "0")) return;
+    v->fd = find_device("SG2002 VPSS scaler/CSC", V4L2_BUF_TYPE_VIDEO_CAPTURE, V4L2_PIX_FMT_NV12);
+    if (v->fd < 0) return;
+    for (unsigned i = 0; i < MAX_BUFS; i++) v->input[i] = v->output[i] = -1;
+    v->input_bytes = W * H * 2;
+    v->output_bytes = W * height * 3 / 2;
+    if (vpss_format(v->fd, V4L2_BUF_TYPE_VIDEO_OUTPUT, V4L2_PIX_FMT_UYVY,
+                    W * 2, H, v->input_bytes) < 0 ||
+        vpss_format(v->fd, V4L2_BUF_TYPE_VIDEO_CAPTURE, V4L2_PIX_FMT_NV12,
+                    W, height, v->output_bytes) < 0)
+        goto fallback;
+    if (height != H) {
+        struct v4l2_selection crop = {
+            .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .target = V4L2_SEL_TGT_CROP,
+            .r = {0, 0, W, H},
+        };
+        if (call(v->fd, VIDIOC_S_SELECTION, &crop) < 0) goto fallback;
+        if (crop.r.left || crop.r.top || crop.r.width != W || crop.r.height != H) {
+            errno = EINVAL;
+            goto fallback;
+        }
+    }
+    if (vpss_import_queue(v->fd, V4L2_BUF_TYPE_VIDEO_OUTPUT, csi, v->input) == 0 &&
+        vpss_import_queue(v->fd, V4L2_BUF_TYPE_VIDEO_CAPTURE, raw, v->output) == 0)
+        return;
+
+fallback:
+    perror("VPSS setup");
+    vpss_close(v);
+}
+
+static int vpss_convert(struct vpss *v, unsigned frame, unsigned slot) {
+    struct v4l2_buffer src = {
+        .type = V4L2_BUF_TYPE_VIDEO_OUTPUT, .memory = V4L2_MEMORY_DMABUF,
+        .index = frame, .m.fd = v->input[frame], .field = V4L2_FIELD_NONE,
+        .length = v->input_bytes, .bytesused = v->input_bytes,
+    };
+    struct v4l2_buffer dst = {
+        .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_DMABUF,
+        .index = slot, .m.fd = v->output[slot], .length = v->output_bytes,
+    };
+    if (!v->running && (call(v->fd, VIDIOC_STREAMON, &dst.type) < 0 ||
+                        call(v->fd, VIDIOC_STREAMON, &src.type) < 0))
+        return -1;
+    if (call(v->fd, VIDIOC_QBUF, &dst) < 0 || call(v->fd, VIDIOC_QBUF, &src) < 0)
+        return -1;
+
+    struct pollfd p = {.fd = v->fd, .events = POLLIN};
+    int ready;
+    do ready = poll(&p, 1, 1000); while (ready < 0 && errno == EINTR);
+    if (ready < 0) return -1;
+    if (!ready || !(p.revents & POLLIN)) {
+        errno = ready ? EIO : ETIMEDOUT;
+        return -1;
+    }
+    // The driver returns OUTPUT before CAPTURE. Wait on CAPTURE and
+    // reclaim both before reusing either DMA-BUF.
+    if (call(v->fd, VIDIOC_DQBUF, &dst) < 0 || call(v->fd, VIDIOC_DQBUF, &src) < 0)
+        return -1;
+    if (dst.index != slot || src.index != frame || dst.bytesused != v->output_bytes ||
+        ((dst.flags | src.flags) & V4L2_BUF_FLAG_ERROR)) {
+        errno = EIO;
+        return -1;
+    }
+    if (!v->running) fprintf(stderr, "conversion: VPSS DMA-BUF\n");
+    v->running = 1;
+    return 0;
+}
+
 // Four 16-bit lanes, each with one valid byte. Compact into a word.
 static inline uint32_t pack4(uint64_t x) {
     x = (x | (x >> 8)) & UINT64_C(0x0000ffff0000ffff);
@@ -204,10 +326,14 @@ static void convert(const uint8_t *restrict src, uint8_t *restrict y, int w, int
     }
 }
 
-static uint64_t now_us(void) {
+static uint64_t clock_us(clockid_t clock) {
     struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
+    clock_gettime(clock, &t);
     return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+static uint64_t now_us(void) {
+    return clock_us(CLOCK_MONOTONIC);
 }
 
 static void send_bytes(const void *data, size_t len) {
@@ -322,7 +448,7 @@ static void set_rate(int fd, unsigned kbps) {
 }
 
 static int profile;
-static uint64_t conversion_us, age_us;
+static uint64_t conversion_us, age_us, profile_wall, profile_cpu;
 struct job {
     sem_t ready, done;
     struct queue *encoded, *raw;
@@ -343,9 +469,14 @@ static void output(struct queue *encoded, struct queue *raw, unsigned slot, uint
         static unsigned frames;
         static uint64_t total;
         total += now_us()-ts;
-        if (++frames % 60 == 0)
-            fprintf(stderr, "frames=%u age=%lu convert=%lu pipeline=%lu us\n",
-                    frames, age_us/frames, conversion_us/frames, total/frames);
+        if (++frames % 60 == 0) {
+            uint64_t wall = now_us(), cpu = clock_us(CLOCK_PROCESS_CPUTIME_ID);
+            double cpu_pct = 100.0 * (cpu - profile_cpu) / (wall - profile_wall);
+            fprintf(stderr, "frames=%u age=%lu convert=%lu pipeline=%lu us cpu=%.1f%%\n",
+                    frames, age_us/frames, conversion_us/frames, total/frames, cpu_pct);
+            profile_wall = wall;
+            profile_cpu = cpu;
+        }
     }
     last_bytes = packet.bytesused;
     send_bytes(&packet.bytesused, 4);
@@ -399,12 +530,16 @@ int main(int argc, char **argv) {
         int flags = fcntl(STDIN_FILENO, F_GETFL);
         if (flags != -1) fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
     }
-    int cam = find_device(0), enc = find_device(1);
+    enum v4l2_buf_type encoded_type = hevc ? V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE : V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    unsigned encoded_code = hevc ? V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264;
+    int cam = find_device("SG2002 CSI capture", V4L2_BUF_TYPE_VIDEO_CAPTURE, V4L2_PIX_FMT_UYVY);
+    check(cam >= 0, "CSI capture unavailable");
+    int enc = find_device(hevc ? "wave4-enc" : "CODA980", encoded_type, encoded_code);
+    check(enc >= 0, "encoder unavailable");
     camera_fd = cam;
     struct queue csi = format(cam, V4L2_BUF_TYPE_VIDEO_CAPTURE, V4L2_PIX_FMT_UYVY, W*2);
     struct queue raw = format(enc, hevc ? V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE : V4L2_BUF_TYPE_VIDEO_OUTPUT, V4L2_PIX_FMT_NV12, W);
-    struct queue encoded = format(enc, hevc ? V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE : V4L2_BUF_TYPE_VIDEO_CAPTURE,
-                                  hevc ? V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264, 0);
+    struct queue encoded = format(enc, encoded_type, encoded_code, 0);
     int padded = raw.bytes == W*1088*3/2 ? 1088 : H;
     check(raw.bytes == (unsigned)(W*padded*3/2), "unexpected NV12 plane size");
     struct v4l2_streamparm timing = {.type=raw.type};
@@ -436,6 +571,9 @@ int main(int argc, char **argv) {
         }
     }
     IO(cam, VIDIOC_STREAMON, &csi.type);
+    struct vpss vpss = {.fd = -1};
+    vpss_open(&vpss, &csi, &raw, padded);
+    if (vpss.fd < 0) fprintf(stderr, "conversion: CPU\n");
     uint64_t next = 0;
     struct job job = {.raw=&raw, .encoded=&encoded};
     pthread_t writer;
@@ -444,6 +582,10 @@ int main(int argc, char **argv) {
     int started = 0;
     unsigned slot = 0;
     uint64_t check_at = 0, recovered = 0;
+    if (profile) {
+        profile_wall = now_us();
+        profile_cpu = clock_us(CLOCK_PROCESS_CPUTIME_ID);
+    }
     for (;;) {
         struct v4l2_buffer frame = dequeue(&csi);
         uint64_t ts = now_us();
@@ -462,7 +604,12 @@ int main(int argc, char **argv) {
         const uint64_t period = 1000000u / fps;
         next = (next && ts - next < period ? next : ts) + period;
         check(frame.bytesused >= W*H*2, "incomplete CSI frame");
-        convert(csi.buf[frame.index], raw.buf[slot], W, H, padded);
+        if (vpss.fd >= 0 && vpss_convert(&vpss, frame.index, slot) < 0) {
+            perror("VPSS conversion");
+            vpss_close(&vpss);
+            fprintf(stderr, "conversion: CPU\n");
+        }
+        if (vpss.fd < 0) convert(csi.buf[frame.index], raw.buf[slot], W, H, padded);
         if (try_enqueue(&csi, frame.index) < 0) goto reset_csi;
         uint64_t elapsed = profile ? now_us()-ts : 0;
         wait_sem(&job.done);
