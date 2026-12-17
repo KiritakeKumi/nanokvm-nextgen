@@ -1,0 +1,34 @@
+/dts-v1/;
+/ {
+    description = "NanoKVM SG2002 development";
+    #address-cells = <2>;
+    images {
+        kernel-1 {
+            description = "RISC-V Linux";
+            data = /incbin/("Image");
+            type = "kernel";
+            arch = "riscv";
+            os = "linux";
+            compression = "none";
+            load = <0 0x80200000>;
+            entry = <0 0x80200000>;
+            hash-2 { algo = "crc32"; };
+        };
+        fdt-sg2002_licheervnano_sd {
+            description = "NanoKVM";
+            data = /incbin/("nanokvm.dtb");
+            type = "flat_dt";
+            arch = "riscv";
+            compression = "none";
+            hash-1 { algo = "sha256"; };
+        };
+    };
+    configurations {
+        default = "config-sg2002_licheervnano_sd";
+        config-sg2002_licheervnano_sd {
+            description = "NanoKVM SD";
+            kernel = "kernel-1";
+            fdt = "fdt-sg2002_licheervnano_sd";
+        };
+    };
+};

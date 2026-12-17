@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// I2C4 and CSI routing based on georgewhewell/nixos-nanokvm
+// pkgs/sg2002/dtb-mainline/sg2002-nanokvm-pcie.dtsi (beta/UXC).
+&pinctrl {
+    bridge_bus: bridge-bus {
+        i2c4-pins {
+            pinmux = <PINMUX(PIN_PWR_WAKEUP0, 5)>, <PINMUX(PIN_PWR_BUTTON1, 5)>;
+            bias-pull-up;
+            drive-strength-microamp = <37400>;
+            power-source = <1800>;
+        };
+    };
+    bridge_reset: bridge-reset {
+        reset-pins {
+            pinmux = <PINMUX(PIN_PWR_SEQ1, 3)>;
+            bias-pull-up;
+            drive-strength-microamp = <37400>;
+            power-source = <1800>;
+        };
+    };
+};
+
+&i2c4 {
+    status = "okay";
+    clock-frequency = <100000>;
+    pinctrl-names = "default";
+    pinctrl-0 = <&bridge_bus>;
+    hdmi-bridge@2b {
+        compatible = "lontium,lt6911", "lontium,lt6911uxe";
+        reg = <0x2b>;
+        reset-gpios = <&portb 3 GPIO_ACTIVE_LOW>;
+        pinctrl-names = "default";
+        pinctrl-0 = <&bridge_reset>;
+        port {
+            hdmi_out: endpoint {
+                remote-endpoint = <&csi_in>;
+                bus-type = <4>;
+                clock-lanes = <2>;
+                data-lanes = <4 3 1 0>;
+            };
+        };
+    };
+};
+
+/ {
+    ddr_top: syscon@800a000 {
+        compatible = "sophgo,sg2002-ddr-top", "syscon";
+        reg = <0x0800a000 0x1000>;
+    };
+    video-capture@a0c2000 {
+        compatible = "sophgo,sg2002-csi-capture";
+        reg = <0x0a0c2000 0x2000>, <0x0a0d0000 0x1000>,
+              <0x0a000000 0x80000>, <0x0a0c8000 0x2000>;
+        reg-names = "csi-mac0", "csi-wrap", "vi", "vip-sys";
+        interrupt-parent = <&plic>;
+        interrupts = <SOC_PERIPHERAL_IRQ(8) IRQ_TYPE_LEVEL_HIGH>,
+                     <SOC_PERIPHERAL_IRQ(10) IRQ_TYPE_LEVEL_HIGH>;
+        interrupt-names = "vi", "csi";
+        clocks = <&clk CLK_SRC_VIP_SYS_0>, <&clk CLK_SRC_VIP_SYS_1>,
+                 <&clk CLK_SRC_VIP_SYS_2>, <&clk CLK_SRC_VIP_SYS_3>,
+                 <&clk CLK_AXI_VIP>, <&clk CLK_CFG_REG_VIP>,
+                 <&clk CLK_VIP_IP0>, <&clk CLK_VIP_IP1>,
+                 <&clk CLK_VIP_IP2>, <&clk CLK_VIP_IP3>,
+                 <&clk CLK_CSI_BE_VIP>, <&clk CLK_RAW_VIP>,
+                 <&clk CLK_ISP_TOP_VIP>, <&clk CLK_CSI_MAC0_VIP>,
+                 <&clk CLK_CSI0_RX_VIP>;
+        clock-names = "vip-sys0", "vip-sys1", "vip-sys2", "vip-sys3",
+                      "axi", "cfg-reg", "vip-ip0", "vip-ip1", "vip-ip2",
+                      "vip-ip3", "csi-be", "raw", "isp-top", "csi-mac0", "csi0-rx";
+        resets = <&rst RST_CSI_PHY0>, <&rst RST_CSI_PHY0_APB>;
+        reset-names = "csi-phy", "csi-phy-apb";
+        sophgo,ddr-top = <&ddr_top>;
+        port {
+            csi_in: endpoint {
+                remote-endpoint = <&hdmi_out>;
+                bus-type = <4>;
+                clock-lanes = <2>;
+                data-lanes = <4 3 1 0>;
+            };
+        };
+    };
+};

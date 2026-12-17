@@ -1,0 +1,15 @@
+#!/bin/sh
+case "$1" in
+    start)
+        modprobe coda-vpu || echo "CODA/JPU unavailable"
+        modprobe wave4 || echo "Wave4 unavailable"
+        kvm-check > /www/hardware.txt 2>&1
+        start-stop-daemon -S -b -m -p /run/nanokvm-http.pid -x /bin/busybox \
+            -- httpd -f -p 80 -u nobody -h /www
+        ;;
+    stop)
+        start-stop-daemon -K -p /run/nanokvm-http.pid
+        ;;
+    restart) "$0" stop && "$0" start ;;
+    *) exit 1 ;;
+esac

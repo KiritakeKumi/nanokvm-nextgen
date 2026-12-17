@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+base=$PWD
+w=$base/work
+mkdir -p "$w" out
+jobs=$(nproc)
+kernel=a4295508e48e8e8110d29f4f2984c45db6f65c62
+br=0141ca3fa5302c0c3c583cb898bd3f8792bced69
+ui=590ead91eecdbcd8f69690f6ef1052a6576bf501
+ports=d51b3a30d6f04be867ba68a4e5888fc125deecb6
+
+fetch() {
+    local repo=$1 rev=$2 target=$3
+    mkdir "$w/$target"
+    curl -fLsS --retry 4 "https://codeload.github.com/$repo/tar.gz/$rev" -o "$w/$target.tar.gz"
+    tar -xzf "$w/$target.tar.gz" --strip-components=1 -C "$w/$target"
+}
+
+fetch leafkvm/controller "$ui" controller
+(
+    cd "$w/controller/ui"
+    npm ci --no-audit --no-fund
+    npm run build
+    test -s dist/index.html
+)
+cp -r overlay "$w/root"
+root=$w/root
+mkdir -p "$root/www"
+cp -r "$w/controller/ui/dist" "$root/www/static"
+cp "$root/www/static/index.html" "$root/www/"
+chmod +x "$root/etc/init.d/S80nanokvm" "$root/usr/bin/"kvm-*
+
+fetch georgewhewell/nixos-nanokvm "$ports" ports
+fetch RevySR/linux "$kernel" linux
+(
+    cd "$w/linux"
+    python3 "$base/scripts/port.py" "$w/ports"
+    export ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu-
+    dts=arch/riscv/boot/dts/sophgo
+    cp "$base/board/"{sg2002-nanokvm.dts,capture.dtsi} "$dts/"
+    echo 'dtb-$(CONFIG_ARCH_SOPHGO) += sg2002-nanokvm.dtb' >> "$dts/Makefile"
+    KCONFIG_ALLCONFIG="$base/board/linux.config" make alldefconfig
+    for opt in ARCH_SOPHGO PINCTRL_SOPHGO_SG2002 CLK_SOPHGO_CV1800 CMDLINE_FORCE \
+        MMC_SDHCI_OF_DWCMSHC EXT4_FS MUX_MMIO DMA_CMA DWMAC_SOPHGO USB_CONFIGFS_F_HID \
+        VIDEO_LT6911UXE VIDEO_SOPHGO_SG2002_CSI GPIO_DWAPB I2C_DESIGNWARE_PLATFORM; do
+        grep -qx "CONFIG_$opt=y" .config || { echo "Missing $opt"; exit 1; }
+    done
+    grep -qx CONFIG_VIDEO_CODA=m .config
+    grep -qx CONFIG_VIDEO_WAVE4_VPU=m .config
+    make -j"$jobs" Image modules sophgo/sg2002-nanokvm.dtb
+    make INSTALL_MOD_PATH="$root" INSTALL_MOD_STRIP=1 modules_install
+    release=$(make -s kernelrelease)
+    unlink "$root/lib/modules/$release/build" || :
+    depmod -b "$root" "$release"
+    cp arch/riscv/boot/Image "$w/"
+    cp "$dts/sg2002-nanokvm.dtb" "$w/nanokvm.dtb"
+    cp .config "$base/out/linux.config"
+)
+fw=https://raw.githubusercontent.com/sophgo/ramdisk/1ec8fcb63a358c17c369bac38eb42dc16f30a3bb/rootfs/common_musl_riscv64/usr/share/fw_vcodec
+(
+    cd "$w"
+    for blob in coda980.bin monet.bin; do
+        curl -fsSL --retry 4 "$fw/$blob" -o "$blob"
+    done
+    sha256sum -c "$base/board/firmware.sha256"
+    install -Dm644 coda980.bin "$root/lib/firmware/cnm/coda980.bin"
+    install -Dm644 monet.bin "$root/lib/firmware/cnm/wave420l_codec_fw.bin"
+)
+
+fetch buildroot/buildroot "$br" buildroot
+cp board/buildroot.config "$w/defconfig"
+echo "BR2_ROOTFS_OVERLAY=\"$root\"" >> "$w/defconfig"
+echo "BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES=\"$base/board/busybox.config\"" >> "$w/defconfig"
+make -C "$w/buildroot" BR2_DEFCONFIG="$w/defconfig" defconfig
+make -C "$w/buildroot" BR2_JLEVEL="$jobs"
+cp "$w/buildroot/.config" out/buildroot.config
+test -x "$w/buildroot/output/target/usr/bin/v4l2-ctl"
+test -x "$w/buildroot/output/target/usr/bin/media-ctl"
+grep -qx CONFIG_HTTPD=y "$w"/buildroot/output/build/busybox-*/.config
+bash scripts/image.sh

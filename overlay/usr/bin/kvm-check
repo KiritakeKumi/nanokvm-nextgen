@@ -1,0 +1,17 @@
+#!/bin/sh
+uname -r
+grep -E 'MemTotal|MemAvailable|Cma' /proc/meminfo
+for name in coda980.bin wave420l_codec_fw.bin; do
+    test -s "/lib/firmware/cnm/$name" || echo "Missing firmware: cnm/$name"
+done
+for node in /dev/video*; do
+    [ -c "$node" ] || { echo "No V4L2 nodes"; break; }
+    echo "=== $node ==="
+    v4l2-ctl -d "$node" -D
+    v4l2-ctl -d "$node" --list-formats
+    v4l2-ctl -d "$node" --list-formats-out
+done
+for node in /dev/media*; do
+    [ -c "$node" ] && media-ctl -d "$node" -p
+done
+exit 0

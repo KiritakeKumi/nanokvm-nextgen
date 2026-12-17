@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0 OR MIT
+#include "sg2002-licheerv-nano-b.dts"
+#include "capture.dtsi"
+
+/ {
+    model = "Sipeed NanoKVM SG2002 (development)";
+    compatible = "sipeed,nanokvm", "sipeed,licheerv-nano", "sophgo,sg2002";
+};
+
+&gmac0 { status = "okay"; };
+&mdio { status = "okay"; };
+&usb { dr_mode = "peripheral"; };
+&vc_syscon {
+    compatible = "sophgo,cv1800b-vc-syscon", "syscon", "simple-mfd";
+    vc_sram_mux: mux-controller {
+        compatible = "mmio-mux";
+        #mux-control-cells = <0>;
+        #mux-state-cells = <1>;
+        mux-reg-masks = <0x24 0x3>;
+    };
+};
+&coda980 {
+    mux-states = <&vc_sram_mux 1>;
+    status = "okay";
+};
+&jpu { status = "okay"; };
+&vpu {
+    mux-states = <&vc_sram_mux 2>;
+    status = "okay";
+};
