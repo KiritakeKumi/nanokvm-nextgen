@@ -1,0 +1,40 @@
+--- a/proto/system.proto
++++ b/proto/system.proto
+@@ -92,6 +92,8 @@
+     uint32 cpu_cores_logical = 7;
+     uint64 mem_total_bytes = 8;
+     uint64 swap_total_bytes = 9;
++    // Board / SoC model from the device tree (e.g. Sipeed NanoKVM).
++    string board_model = 10;
+ }
+ 
+ message SystemMetrics {
+--- a/crates/leafkvm-server/src/sys/stats.rs
++++ b/crates/leafkvm-server/src/sys/stats.rs
+@@ -101,10 +101,22 @@
+             hostname: System::host_name().unwrap_or_default(),
+             eth_mac,
+             wlan_mac,
+-            cpu_model_name: sys
+-                .cpus()
+-                .first()
+-                .map(|c| c.brand().to_string())
++            cpu_model_name: {
++                let brand = sys
++                    .cpus()
++                    .first()
++                    .map(|c| c.brand().to_string())
++                    .unwrap_or_default();
++                if brand.is_empty() {
++                    std::fs::read_to_string("/proc/device-tree/model")
++                        .map(|s| s.trim_end_matches('\0').trim().to_string())
++                        .unwrap_or_default()
++                } else {
++                    brand
++                }
++            },
++            board_model: std::fs::read_to_string("/proc/device-tree/model")
++                .map(|s| s.trim_end_matches('\0').trim().to_string())
+                 .unwrap_or_default(),
+             cpu_cores_logical: sys.cpus().len() as u32,
+             mem_total_bytes: MAPPED_MEMORY

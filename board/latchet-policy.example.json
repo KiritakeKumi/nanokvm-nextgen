@@ -1,0 +1,10 @@
+{
+  "rules": [
+    {"src": ["node:admin-pc"], "dst": ["node:nanokvm"], "ports": ["tcp:80"]}
+  ],
+  "tests": [
+    {"src": "node:admin-pc", "dst": "node:nanokvm", "port": "tcp:80", "expect": "allow"},
+    {"src": "node:admin-pc", "dst": "node:nanokvm", "port": "tcp:22", "expect": "deny"}
+  ],
+  "endpoints": []
+}

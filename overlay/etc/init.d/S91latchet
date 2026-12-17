@@ -1,0 +1,14 @@
+#!/bin/sh
+name=latchet
+launch() {
+    dir=/userdata/latchet
+    [ -f "$dir/enabled" ] && [ -s "$dir/join" ] || return 0
+    LATCHET_JOIN=$(cat "$dir/join") || return 1
+    [ -n "$LATCHET_JOIN" ] || return 0
+    mkdir -p "$dir/state" || return 1
+    LATCHET_JOIN="$LATCHET_JOIN" /usr/bin/latchet up --state-dir "$dir/state" \
+        --name nanokvm --expose "80 --target 127.0.0.1:80" \
+        </dev/null >>/var/log/latchet.log 2>&1 &
+    echo $! > "$pidfile"
+}
+. /etc/vpn-service.sh

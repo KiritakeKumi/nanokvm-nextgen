@@ -1,17 +1,51 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+mod annex_b {
+    include!("annex_b.rs");
+}
 use crate::properties::{Bus, PropertySource};
 use proto::property::Prop;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     LazyLock,
 };
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 static VIDEO: LazyLock<broadcast::Sender<Arc<EncodedPacket>>> =
-    LazyLock::new(|| broadcast::channel(5).0);
+    LazyLock::new(|| broadcast::channel(3).0);
 static READY: AtomicBool = AtomicBool::new(false);
 static KEY: AtomicBool = AtomicBool::new(false);
+
+static H264_ONLY: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_HEVC: AtomicBool = AtomicBool::new(false);
+static ACTIVE_KBPS: AtomicU32 = AtomicU32::new(0);
+
+fn settings() -> (bool, u32) {
+    let cfg = crate::config::read();
+    let encoder = cfg.encoder.as_ref();
+    let hevc = encoder.is_some_and(|e| e.codec == proto::EncoderCodec::H265 as i32)
+        && H264_ONLY.load(Ordering::Acquire) == 0;
+    (
+        hevc,
+        encoder.map_or(4000, |e| e.bitrate_kbps.clamp(100, 32767)),
+    )
+}
+
+fn fps(hevc: bool) -> u64 {
+    std::env::var("NANOKVM_FPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|v| (1..=60).contains(v))
+        .unwrap_or(if hevc { 30 } else { 60 })
+}
+
+fn codec(hevc: bool) -> proto::VideoCodec {
+    if hevc {
+        proto::VideoCodec::H265
+    } else {
+        proto::VideoCodec::H264
+    }
+}
 
 struct Status(fn() -> Prop);
 impl PropertySource for Status {
@@ -42,7 +76,7 @@ fn info() -> Prop {
     let active = READY.load(Ordering::Relaxed);
     Prop::StreamInfo(proto::StreamInfo {
         viewers: VIDEO.receiver_count() as u32,
-        codec: active.then_some(proto::VideoCodec::H264 as i32),
+        codec: active.then_some(codec(ACTIVE_HEVC.load(Ordering::Relaxed)) as i32),
         bitrate_kbps: if active { bitrate_kbps() } else { 0 },
         ..Default::default()
     })
@@ -51,6 +85,15 @@ fn info() -> Prop {
 pub struct StreamHandle {
     rx: broadcast::Receiver<Arc<EncodedPacket>>,
     synced: bool,
+    h264_only: bool,
+}
+
+impl Drop for StreamHandle {
+    fn drop(&mut self) {
+        if self.h264_only {
+            H264_ONLY.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 }
 
 impl StreamHandle {
@@ -63,6 +106,10 @@ impl StreamHandle {
                     return Err(e);
                 }
             };
+            if self.h264_only && pkt.codec == proto::VideoCodec::H265 {
+                self.synced = false;
+                continue;
+            }
             self.synced |= pkt.keyframe;
             if self.synced {
                 return Ok(pkt);
@@ -85,45 +132,52 @@ pub fn open_stream(req: StreamRequirements) -> eyre::Result<StreamHandle> {
         req.codecs.contains(&proto::VideoCodec::H264),
         "SG2002 requires H.264"
     );
+    let h264_only = !req.codecs.contains(&proto::VideoCodec::H265);
+    if h264_only {
+        H264_ONLY.fetch_add(1, Ordering::AcqRel);
+    }
     let rx = VIDEO.subscribe();
     KEY.store(true, Ordering::Relaxed);
-    Ok(StreamHandle { rx, synced: false })
+    Ok(StreamHandle {
+        rx,
+        synced: false,
+        h264_only,
+    })
 }
 
-async fn frame(pipe: &mut tokio::process::ChildStdout, seq: u64) -> eyre::Result<EncodedPacket> {
+async fn frame(
+    pipe: &mut tokio::process::ChildStdout,
+    seq: u64,
+    hevc: bool,
+    headers: &mut Vec<u8>,
+) -> eyre::Result<EncodedPacket> {
     let size = pipe.read_u32_le().await? as usize;
     eyre::ensure!((5..=4_194_304).contains(&size), "invalid frame length");
     let ts_us = pipe.read_i64_le().await?;
     let mut data = vec![0; size];
     pipe.read_exact(&mut data).await?;
-    let mut keyframe = false;
-    let mut slice = false;
-    for nal in data.windows(4).filter(|v| v[..3] == [0, 0, 1]) {
-        match nal[3] & 31 {
-            5 => {
-                keyframe = true;
-                slice = true;
-            }
-            1 => slice = true,
-            _ => {}
-        }
-    }
-    eyre::ensure!(slice, "expected Annex B H.264 slice");
+    let keyframe =
+        annex_b::prepare(&mut data, hevc, headers).map_err(|message| eyre::eyre!(message))?;
     Ok(EncodedPacket {
-        codec: proto::VideoCodec::H264,
+        codec: codec(hevc),
         view: View::Single,
         keyframe,
         ts_us,
         seq,
-        fps: (15, 1),
+        fps: (fps(hevc), 1),
         data,
     })
 }
 
-async fn pump(bus: &Bus, seq: &mut u64) -> eyre::Result<()> {
+async fn pump(bus: &Bus, seq: &mut u64, hevc: bool, fallback: bool) -> eyre::Result<()> {
     use std::process::Stdio;
+    let mut kbps = settings().1;
+    let mut headers = Vec::new();
     let mut child = tokio::process::Command::new("nanokvm-capture")
-        .stdin(Stdio::null())
+        .env("NANOKVM_CODEC", if hevc { "h265" } else { "h264" })
+        .env("NANOKVM_KBPS", kbps.to_string())
+        .env("NANOKVM_FPS", fps(hevc).to_string())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
@@ -131,7 +185,25 @@ async fn pump(bus: &Bus, seq: &mut u64) -> eyre::Result<()> {
     let mut viewers = 0;
     let mut synced = false;
     while VIDEO.receiver_count() > 0 {
-        let pkt = tokio::time::timeout(Duration::from_secs(6), frame(&mut pipe, *seq)).await??;
+        let pkt = tokio::time::timeout(
+            Duration::from_secs(6),
+            frame(&mut pipe, *seq, hevc, &mut headers),
+        )
+        .await??;
+        let (want_hevc, target) = settings();
+        if (want_hevc && !fallback) != hevc {
+            break;
+        }
+        if kbps != target {
+            // Wave4 takes its rate from sequence initialization. A fresh
+            // sequence also delivers a new VPS/SPS/PPS and IDR.
+            if hevc {
+                break;
+            }
+            child.stdin.as_mut().unwrap().write_u32_le(target).await?;
+            kbps = target;
+            viewers = 0;
+        }
         if KEY.swap(false, Ordering::Relaxed) && !pkt.keyframe {
             if let Some(pid) = child.id() {
                 // The child is not reaped until this task drops or waits for it.
@@ -144,6 +216,8 @@ async fn pump(bus: &Bus, seq: &mut u64) -> eyre::Result<()> {
         if !synced {
             continue;
         }
+        ACTIVE_HEVC.store(hevc, Ordering::Relaxed);
+        ACTIVE_KBPS.store(kbps, Ordering::Relaxed);
         if !READY.swap(true, Ordering::Relaxed) {
             bus.property(input());
         }
@@ -160,17 +234,25 @@ async fn pump(bus: &Bus, seq: &mut u64) -> eyre::Result<()> {
 
 async fn manage(bus: Bus) {
     let mut seq = 0;
+    let mut fallback = false;
     loop {
         while VIDEO.receiver_count() == 0 {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            fallback = false;
+            tokio::time::sleep(Duration::from_millis(40)).await;
         }
-        let result = pump(&bus, &mut seq).await;
+        let requested = settings().0;
+        if !requested {
+            fallback = false;
+        }
+        let hevc = requested && !fallback;
+        let result = pump(&bus, &mut seq, hevc, fallback).await;
         READY.store(false, Ordering::Relaxed);
         bus.property(input());
         bus.property(info());
         if let Err(e) = result {
             tracing::warn!("SG2002 video unavailable: {e:#}");
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            fallback |= hevc;
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
 }

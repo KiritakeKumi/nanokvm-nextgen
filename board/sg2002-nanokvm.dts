@@ -7,7 +7,27 @@
     compatible = "sipeed,nanokvm", "sipeed,licheerv-nano", "sophgo,sg2002";
 };
 
-&gmac0 { status = "okay"; };
+&{/soc} {
+    efuse@3050000 {
+        compatible = "sophgo,sg2002-efuse";
+        reg = <0x03050000 0x1000>;
+        clocks = <&clk CLK_EFUSE>, <&clk CLK_APB_EFUSE>;
+        clock-names = "efuse", "apb";
+        nvmem-layout {
+            compatible = "fixed-layout";
+            #address-cells = <1>;
+            #size-cells = <1>;
+            efuse_mac: mac-address@c {
+                reg = <0x0c 0x8>;
+            };
+        };
+    };
+};
+&gmac0 {
+    status = "okay";
+    nvmem-cells = <&efuse_mac>;
+    nvmem-cell-names = "mac-address";
+};
 &mdio { status = "okay"; };
 &usb { dr_mode = "peripheral"; };
 &vc_syscon {

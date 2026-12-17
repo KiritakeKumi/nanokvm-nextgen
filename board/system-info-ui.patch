@@ -1,0 +1,36 @@
+--- a/ui/src/routes/devices.$id.settings.system.tsx
++++ b/ui/src/routes/devices.$id.settings.system.tsx
+@@ -193,8 +193,8 @@
+           />
+           <InfoRow name={t("SettingsSystemInfo.Version")} value={device?.softwareVersion} />
+           <InfoRow name={t("SettingsSystemInfo.Hardware")} value={hardware} />
++          <InfoRow name={t("SettingsSystemInfo.Board")} value={info?.boardModel} />
+           <InfoRow name={t("SettingsSystemInfo.EthMac")} value={info?.ethMac} mono />
+-          <InfoRow name={t("SettingsSystemInfo.WlanMac")} value={info?.wlanMac} mono />
+           <InfoRow name={t("SettingsSystemInfo.Time")} value={time?.localTime} tabular />
+           <InfoRow name={t("SettingsSystemInfo.Uptime")} value={uptime} tabular />
+           <InfoRow name={t("SettingsSystemInfo.DeviceId")} value={device?.deviceId} mono />
+--- a/ui/src/i18n/en.json
++++ b/ui/src/i18n/en.json
+@@ -507,7 +507,8 @@
+         "Hardware": "Hardware version",
+         "Invalid": "Invalid",
+         "EthMac": "Ethernet MAC",
+-        "WlanMac": "WLAN MAC",
++        "Board": "Board",
++            "WlanMac": "WLAN MAC",
+         "Uptime": "Uptime",
+         "Days_one": "{{count}} day",
+         "Days_other": "{{count}} days",
+--- a/ui/src/i18n/zh_Hans.json
++++ b/ui/src/i18n/zh_Hans.json
+@@ -506,7 +506,8 @@
+         "Hardware": "硬件版本",
+         "Invalid": "无效",
+         "EthMac": "以太网 MAC",
+-        "WlanMac": "WLAN MAC",
++        "Board": "开发板",
++            "WlanMac": "WLAN MAC",
+         "Uptime": "运行时间",
+         "Days_other": "{{count}} 天",
+         "Used": "已用 {{size}}",

@@ -18,7 +18,7 @@ case "$1" in
         grep -q ' /sys/kernel/config ' /proc/mounts ||
             mount -t configfs none /sys/kernel/config || exit 1
         umask 077
-        mkdir -p /userdata/leafkvm /userdata/leafkvm-files
+        mkdir -p /userdata/tailscale /userdata/leafkvm /userdata/leafkvm-files
         start-stop-daemon -S -b -m -p /run/leafkvm.pid -x /usr/bin/leafkvm-server \
             -- --frontend-dir /www/static --http-bind 0.0.0.0:80 \
             --ethernet-interface eth0 --worker-threads 1 --blocking-threads 8

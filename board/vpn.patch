@@ -1,0 +1,440 @@
+--- a/proto/proto.proto
++++ b/proto/proto.proto
+@@ -111,6 +111,7 @@
+         // vpn
+         VpnInstallState vpn_install_state = 43 [(leafkvm.read_only) = true, (leafkvm.tier) = TIER_FULL];
+         TailscaleStatus tailscale_status = 44 [(leafkvm.read_only) = true, (leafkvm.lazy) = true, (leafkvm.tier) = TIER_FULL];
++        LatchetStatus latchet_status = 51 [(leafkvm.read_only) = true, (leafkvm.lazy) = true, (leafkvm.tier) = TIER_FULL];
+         TailscaleEnabled tailscale_enabled = 45 [(leafkvm.tier) = TIER_FULL];
+ 
+         // rustdesk
+@@ -184,6 +185,7 @@
+         RenewDhcpLeaseRequest renew_dhcp_lease = 25 [(leafkvm.tier) = TIER_FULL];
+ 
+         StartTailscaleInstallRequest start_tailscale_install = 26 [(leafkvm.tier) = TIER_FULL];
++        ConfigureLatchetRequest configure_latchet = 58 [(leafkvm.tier) = TIER_FULL];
+         CancelVpnInstallRequest cancel_vpn_install = 27 [(leafkvm.tier) = TIER_FULL];
+         RunTailscaleCommandRequest run_tailscale_command = 28 [(leafkvm.tier) = TIER_FULL];
+         TerminateTailscaleCommandRequest terminate_tailscale_command = 29 [(leafkvm.tier) = TIER_FULL];
+--- a/proto/vpn.proto
++++ b/proto/vpn.proto
+@@ -92,3 +92,15 @@
+         TailscaleCommandExit exit = 3;
+     }
+ }
++
++message LatchetStatus {
++    bool configured = 1;
++    bool enabled = 2;
++    bool running = 3;
++}
++
++message ConfigureLatchetRequest {
++    bool enabled = 1;
++    string join_key = 2;
++    bool clear = 3;
++}
+--- a/crates/leafkvm-server/src/dispatch.rs
++++ b/crates/leafkvm-server/src/dispatch.rs
+@@ -525,6 +525,10 @@
+             Ok(()) => ok(id),
+             Err(e) => failed(id, "failed to start the Tailscale install", &e),
+         },
++        Req::ConfigureLatchet(r) => match crate::vpn::configure_latchet(r).await {
++            Ok(()) => ok(id),
++            Err(e) => failed(id, "failed to configure Latchet", &e),
++        },
+         Req::CancelVpnInstall(_) => match crate::vpn::cancel_install().await {
+             Ok(()) => ok(id),
+             Err(e) => failed(id, "failed to cancel the install", &e),
+--- a/crates/leafkvm-server/src/vpn/tailscale.rs
++++ b/crates/leafkvm-server/src/vpn/tailscale.rs
+@@ -1,47 +1,28 @@
+ // SPDX-FileCopyrightText: 2026 LeafKVM Developers <i@kvm.rs>
+ // SPDX-License-Identifier: AGPL-3.0-only
+ 
+-//! Tailscale: picking the right tarball, reading the daemon's status, and
+-//! running the `tailscale` CLI on the client's behalf.
+-//!
+-//! The device ships without Tailscale; [`super::start_install`] puts it in
+-//! `/userdata/tailscale/bin` where the (pre-installed) `tailscaled.service`
+-//! unit expects it. Everything here therefore has to cope with the binary,
+-//! the unit and the socket all being absent.
+-
+-use std::collections::{HashMap, HashSet};
++use std::collections::HashSet;
+ use std::path::Path;
+ use std::sync::{LazyLock, Mutex};
+ 
+ use color_eyre::eyre::{self, bail, eyre, WrapErr as _};
+ use futures_util::future::BoxFuture;
+ use leafkvm_common::proto::{self, property::Prop};
+-use serde::Deserialize;
+ use tokio::io::AsyncReadExt as _;
+ use tokio::process::Command;
+ use tracing::warn;
+ 
+ use crate::properties::{Bus, PropertySource, SetError};
+-use crate::sys::dbus;
+-use crate::vpn::installer::{self, InstallConfig};
+-
+-const DIR: &str = "/userdata/tailscale";
+-const BIN: &str = "/userdata/tailscale/bin/tailscale";
+-const DAEMON_BIN: &str = "/userdata/tailscale/bin/tailscaled";
+-const SERVICE: &str = "tailscaled.service";
+-const STABLE_URL: &str = "https://pkgs.tailscale.com/stable/";
++
++const BIN: &str = "/usr/bin/tailscale";
++const DAEMON_BIN: &str = "/usr/bin/tailscaled";
++const SERVICE: &str = "/etc/init.d/S90tailscale";
+ const LOCALAPI_SOCKET: &str = "/run/tailscale/tailscaled.sock";
+-/// Presence keeps tailscaled from running: the unit conditions on its
+-/// absence. `create-userdata-dirs.service` makes the parent directory at
+-/// boot, so it is always there to be watched and written.
+-pub const DISABLE_FILE: &str = "/userdata/tailscale/disable";
+-
+-// ---- Enable / disable ------------------------------------------------------
+-
+-/// Read the disable marker. Free function so `properties::file_watch` can share it.
++pub const ENABLED_FILE: &str = "/userdata/tailscale/enabled";
++
+ pub fn enabled_prop() -> Prop {
+     Prop::TailscaleEnabled(proto::TailscaleEnabled {
+-        enabled: !Path::new(DISABLE_FILE).exists(),
++        enabled: Path::new(ENABLED_FILE).exists(),
+     })
+ }
+ 
+@@ -62,158 +43,24 @@
+                 "property value has the wrong type".to_string(),
+             ));
+         };
+-        // Marker first: it is what survives a reboot, so it is the part
+-        // whose failure the client hears about. Writing it is also what
+-        // pushes the new value out, via the `properties::file_watch` watch.
+-        set_marker(value.enabled)?;
+-        sync_service(value.enabled);
++        static LOCK: Mutex<()> = Mutex::new(());
++        let _guard = LOCK.lock().unwrap();
++        let action = if value.enabled { "start" } else { "stop" };
++        let failure = |e: std::io::Error| SetError::Failed(e.to_string());
++        if value.enabled {
++            std::fs::write(ENABLED_FILE, b"1").map_err(failure)?;
++        } else if let Err(e) = std::fs::remove_file(ENABLED_FILE) {
++            if e.kind() != std::io::ErrorKind::NotFound {
++                return Err(failure(e));
++            }
++        }
++        let status = std::process::Command::new(SERVICE).arg(action).status().map_err(failure)?;
++        if !status.success() {
++            return Err(SetError::Failed(format!("tailscaled {action} failed")));
++        }
+         Ok(())
+     }
+ }
+-
+-fn set_marker(enabled: bool) -> Result<(), SetError> {
+-    let failed = |what: &str, e: std::io::Error| {
+-        SetError::Failed(format!("failed to {what} {DISABLE_FILE}: {e}"))
+-    };
+-    if enabled {
+-        match std::fs::remove_file(DISABLE_FILE) {
+-            Ok(()) => Ok(()),
+-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+-            Err(e) => Err(failed("remove", e)),
+-        }
+-    } else {
+-        std::fs::write(DISABLE_FILE, b"disabled\n").map_err(|e| failed("write", e))?;
+-        std::fs::File::open(DISABLE_FILE)
+-            .and_then(|f| f.sync_all())
+-            .map_err(|e| failed("sync", e))
+-    }
+-}
+-
+-/// Make the marker take effect now rather than at the next boot.
+-/// Detached and log-only: the durable state is already committed.
+-///
+-/// Enabling on a device with no Tailscale installed is not an error — the
+-/// unit's other condition (the binary existing) simply keeps it stopped,
+-/// and it will come up on its own once the installer lands the binaries.
+-fn sync_service(enabled: bool) {
+-    tokio::spawn(async move {
+-        let res = if enabled {
+-            // A unit that hit its restart-rate limit refuses to start
+-            // until its failed state is cleared.
+-            if let Err(e) = dbus::reset_failed_service(SERVICE).await {
+-                warn!("failed to reset {SERVICE}: {e:#}");
+-            }
+-            dbus::start_service(SERVICE).await
+-        } else {
+-            dbus::stop_service(SERVICE).await
+-        };
+-        if let Err(e) = res {
+-            warn!("failed to update {SERVICE}: {e:#}");
+-        }
+-    });
+-}
+-
+-// ---- Install ---------------------------------------------------------------
+-
+-/// `Tarballs` maps a Go arch name to the file under [`STABLE_URL`].
+-#[derive(Deserialize)]
+-struct StableIndex {
+-    #[serde(rename = "Tarballs")]
+-    tarballs: HashMap<String, String>,
+-    #[serde(rename = "TarballsVersion")]
+-    tarballs_version: String,
+-}
+-
+-/// Rust's `target_arch` spelling -> Go's, which is what Tailscale's index
+-/// is keyed by.
+-fn go_arch(arch: &str) -> Option<&'static str> {
+-    Some(match arch {
+-        "x86" => "386",
+-        "x86_64" => "amd64",
+-        "arm" => "arm",
+-        "aarch64" => "arm64",
+-        "mips" => "mips",
+-        "mips64" | "mips64r6" => "mips64",
+-        "mips64el" | "mips64r6el" => "mips64le",
+-        "mipsel" => "mipsle",
+-        "riscv64" => "riscv64",
+-        _ => return None,
+-    })
+-}
+-
+-/// The latest stable tarball's path relative to the Tailscale package
+-/// root, and its version string. The download source is chosen separately.
+-async fn latest_tarball_path() -> eyre::Result<(String, String)> {
+-    let arch = std::env::consts::ARCH;
+-    let go_arch =
+-        go_arch(arch).ok_or_else(|| eyre!("no Tailscale build for this architecture: {arch}"))?;
+-
+-    let response = reqwest::Client::new()
+-        .get(format!("{STABLE_URL}?mode=json&os=linux"))
+-        .send()
+-        .await
+-        .wrap_err("failed to fetch the Tailscale stable index")?;
+-    if !response.status().is_success() {
+-        bail!(
+-            "failed to fetch the Tailscale stable index: HTTP {}",
+-            response.status()
+-        );
+-    }
+-    let index: StableIndex = response
+-        .json()
+-        .await
+-        .wrap_err("failed to parse the Tailscale stable index")?;
+-
+-    let file = index
+-        .tarballs
+-        .get(go_arch)
+-        .ok_or_else(|| eyre!("the Tailscale stable index has no {go_arch} ({arch}) build"))?;
+-    Ok((format!("stable/{file}"), index.tarballs_version))
+-}
+-
+-pub async fn start_install(req: proto::StartTailscaleInstallRequest) -> eyre::Result<()> {
+-    use proto::start_tailscale_install_request::Source;
+-
+-    let (download_url, version) = match req.source {
+-        Some(Source::Latest(source)) => {
+-            let source = proto::TailscaleDownloadSource::try_from(source)
+-                .wrap_err("unknown Tailscale download source")?;
+-            let (path, version) = latest_tarball_path().await?;
+-            let url = match source {
+-                proto::TailscaleDownloadSource::Official => {
+-                    format!("https://pkgs.tailscale.com/{path}")
+-                }
+-                proto::TailscaleDownloadSource::LeafkvmCdn => {
+-                    crate::prod::tailscale_download_url(path).await?
+-                }
+-            };
+-            (url, Some(version))
+-        }
+-        Some(Source::CustomUrl(url)) => {
+-            if url.trim().is_empty() {
+-                bail!("a custom Tailscale package URL must not be empty");
+-            }
+-            (url, None)
+-        }
+-        None => {
+-            bail!("a Tailscale install source is required");
+-        }
+-    };
+-
+-    installer::start(InstallConfig {
+-        display_name: "Tailscale",
+-        download_url,
+-        version,
+-        install_dir: format!("{DIR}/bin").into(),
+-        work_dir: DIR.into(),
+-        expected_files: &["tailscale", "tailscaled"],
+-        service: Some(SERVICE),
+-        clear_marker: Some(DISABLE_FILE),
+-    })
+-    .await
+-}
+-
+-// ---- Status ----------------------------------------------------------------
+ 
+ /// Pinned to the localapi UNIX socket, so the URL host is a placeholder.
+ /// The timeout keeps a wedged daemon from stacking up the 1 s client poll.
+@@ -236,7 +83,7 @@
+ }
+ 
+ async fn is_installed() -> bool {
+-    Path::new(DAEMON_BIN).is_file() && dbus::unit_exists(SERVICE).await
++    Path::new(DAEMON_BIN).is_file() && Path::new(SERVICE).is_file() && Path::new(BIN).is_file()
+ }
+ 
+ async fn read_status() -> proto::TailscaleStatus {
+@@ -251,15 +98,8 @@
+         return inactive;
+     }
+ 
+-    // Ask systemd first: hitting the socket when stopped would only produce
+-    // a connect error that says nothing about why.
+-    match dbus::unit_active_state(SERVICE).await {
+-        Ok(state) if state == "active" || state == "reloading" => {}
+-        Ok(_) => return inactive,
+-        Err(e) => {
+-            warn!("cannot read {SERVICE} state: {e:#}");
+-            return inactive;
+-        }
++    if !Path::new(LOCALAPI_SOCKET).exists() {
++        return inactive;
+     }
+ 
+     match localapi_get("status").await {
+@@ -275,16 +115,8 @@
+             }),
+         },
+         Err(e) => {
+-            // The unit is up but not answering (still starting, or
+-            // wedged). Reported as "active with no status" rather than
+-            // "not active" so clients do not send the user off to the
+-            // installer over a transient failure.
+-            warn!("failed to read the tailscaled status: {e:#}");
+-            proto::TailscaleStatus {
+-                daemon_active: true,
+-                installed,
+-                ..Default::default()
+-            }
++            warn!("tailscaled unavailable: {e:#}");
++            inactive
+         }
+     }
+ }
+@@ -318,7 +150,15 @@
+ /// output and exit reach every client as `Event.tailscale_command_event`
+ /// (interactive commands such as `up` print the login URL there).
+ pub async fn run_command(req: proto::RunTailscaleCommandRequest, bus: &Bus) -> eyre::Result<u32> {
++    match req.args.as_slice() {
++        [cmd] if matches!(cmd.as_str(), "up" | "down" | "logout") => (),
++        [cmd, flag] if cmd == "set" && matches!(flag.as_str(),
++            "--accept-dns=true" | "--accept-dns=false" |
++            "--accept-routes=true" | "--accept-routes=false") => (),
++        _ => bail!("Unsupported Tailscale command"),
++    }
+     let mut child = Command::new(BIN)
++        .arg(format!("--socket={LOCALAPI_SOCKET}"))
+         .args(&req.args)
+         .stdout(std::process::Stdio::piped())
+         .stderr(std::process::Stdio::piped())
+--- a/ui/src/routes/devices.$id.vpn.tailscale.tsx
++++ b/ui/src/routes/devices.$id.vpn.tailscale.tsx
+@@ -10,7 +10,6 @@
+ import LoadingSpinner from "@components/LoadingSpinner";
+ import { Button } from "@components/Button";
+ import Modal, { ModalCloseButton } from "@components/Modal";
+-import { useDeviceUiNavigation } from "@/hooks/useAppNavigation";
+ import CopyButton from "@components/CopyButton";
+ 
+ import { SettingsItem } from "./devices.$id.settings";
+@@ -203,7 +202,6 @@
+   const { t } = useTranslation();
+   // Pushed on connect and whenever the marker file moves, by anyone.
+   const tailscaleEnabled = useProperty("tailscaleEnabled");
+-  const { navigateTo } = useDeviceUiNavigation();
+ 
+   // `undefined` = the burst has not landed; treat that as enabled so the
+   // page does not flash the disabled card on every load.
+@@ -225,13 +223,6 @@
+ 
+   const [commandDialogOpen, setCommandDialogOpen] = useState(false);
+   const [enabling, setEnabling] = useState(false);
+-
+-  const navigateToVpnInstaller = useCallback(
+-    (fromDaemonNotActive = false) => {
+-      navigateTo("/settings/vpn/install-tailscale", { state: { fromDaemonNotActive } });
+-    },
+-    [navigateTo],
+-  );
+ 
+   // The daemon's status body is still raw localapi JSON, parsed here.
+   // The old `"TailscaleDaemonNotActive"` sentinel result is
+@@ -271,20 +262,7 @@
+   const { status, prefs, error } = parsed;
+   const loading = tailscaleStatus === undefined;
+ 
+-  // An inactive daemon normally means Tailscale is not installed, so the
+-  // page hands the user to the installer. Not when the service was
+-  // switched off — then the daemon is meant to be down, and the card
+-  // below is the way back.
+-  const isDaemonInactive =
+-    !isDisabled &&
+-    tailscaleStatus !== undefined &&
+-    tailscaleStatus.installed &&
+-    !tailscaleStatus.daemonActive;
+-
+-  useEffect(() => {
+-    if (isDisabled) return;
+-    if (tailscaleStatus && !tailscaleStatus.installed) navigateToVpnInstaller(true);
+-  }, [isDisabled, tailscaleStatus, navigateToVpnInstaller]);
++  const isDaemonInactive = !isDisabled && !!tailscaleStatus && !tailscaleStatus.daemonActive;
+ 
+   const handleEnableService = useCallback(() => {
+     setEnabling(true);
+@@ -349,10 +327,6 @@
+   const handleDown = useCallback(() => {
+     runTailscaleCommand(["down"]);
+   }, [runTailscaleCommand]);
+-
+-  const handleReinstallOrUpdate = useCallback(() => {
+-    navigateToVpnInstaller();
+-  }, [navigateToVpnInstaller]);
+ 
+   const handleLogout = useCallback(() => {
+     const confirmed = window.confirm(t("SettingsVpn.LogoutConfirm"));
+@@ -385,12 +359,10 @@
+           {(status?.BackendState === "Running" || status?.BackendState === "Stopped") && (
+             <Button size="SM" theme="light" text={t("SettingsVpn.Logout")} onClick={handleLogout} />
+           )}
+-          <Button
+-            size="SM"
+-            theme="light"
+-            text={t("SettingsVpn.ReinstallOrUpdate")}
+-            onClick={handleReinstallOrUpdate}
+-          />
++          {!isDisabled && (
++            <Button size="SM" theme="light" text={t("SettingsVpn.Tailscale") + " OFF"}
++              onClick={() => void setProperty("tailscaleEnabled", { enabled: false })} />
++          )}
+         </div>
+       </div>
+ 
+--- a/ui/src/routes/devices.$id.vpn.tsx
++++ b/ui/src/routes/devices.$id.vpn.tsx
+@@ -1,3 +1,4 @@
++import LatchetSettings from "@components/LatchetSettings";
+ import { useTranslation } from "react-i18next";
+ 
+ import { SettingsPageHeader } from "@components/SettingsPageheader";
+@@ -13,6 +14,7 @@
+         description={t("SettingsVpn.Description")}
+       />
+       <TailscaleSettings />
++      <LatchetSettings />
+     </div>
+   );
+ }

@@ -1,0 +1,11 @@
+#!/bin/sh
+name=tailscaled
+launch() {
+    [ -f /userdata/tailscale/enabled ] || return 0
+    mkdir -p /run/tailscale || return 1
+    /usr/bin/tailscaled --state=/userdata/tailscale/tailscaled.state \
+        --socket=/run/tailscale/tailscaled.sock --port=41641 \
+        </dev/null >>/var/log/tailscaled.log 2>&1 &
+    echo $! > "$pidfile"
+}
+. /etc/vpn-service.sh

@@ -18,10 +18,10 @@ export RISCV64GC_UNKNOWN_LINUX_GNU_OPENSSL_LIB_DIR="$sysroot/usr/lib"
 export CARGO_NET_GIT_FETCH_WITH_CLI=true
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
-"$cross-gcc" -Wall -Wextra -Werror -O3 backend/capture.c -o "$bin/nanokvm-capture"
+"$cross-gcc" -Wall -Wextra -Werror -O3 -pthread backend/capture.c -o "$bin/nanokvm-capture"
 qemu-riscv64 -L "$runtime" "$bin/nanokvm-capture" --test
 cd "$w/controller"
-python3 "$base/backend/patch.py"
+test -f crates/leafkvm-server/src/media/video/sg2002.rs
 cargo build --locked --release --target "$target" --no-default-features -p leafkvm-server
 install -m755 "target/$target/release/leafkvm-server" "$bin/"
 qemu-riscv64 -L "$runtime" "$bin/leafkvm-server" --help

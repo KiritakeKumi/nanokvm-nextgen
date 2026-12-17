@@ -36,3 +36,7 @@ subprocess.run(["git", "apply", str(Path(__file__).resolve().parents[1] / "board
 # newest state is parked per report ID. The server's configfs backend
 # requires the `overwrite` function attribute.
 subprocess.run(["git", "apply", str(Path(__file__).resolve().parents[1] / "board/f_hid-overwrite.patch")], check=True)
+
+# SG2002 public eFuse reader: derives Sipeed's stable Ethernet MAC from the
+# factory UID (same 48:da:35:6f:xx:xx address as vendor firmware).
+subprocess.run(["git", "apply", str(Path(__file__).resolve().parents[1] / "board/mac-efuse.patch")], check=True)

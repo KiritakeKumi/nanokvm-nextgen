@@ -1,0 +1,105 @@
+--- a/ui/src/routes/devices.$id.settings.tsx
++++ b/ui/src/routes/devices.$id.settings.tsx
+@@ -11,8 +11,6 @@
+   LuWrench,
+   LuArrowLeft,
+   LuNetwork,
+-  LuShare2,
+-  LuWifi,
+   LuKeyRound,
+   LuInfo,
+   LuScanText,
+@@ -223,25 +221,6 @@
+                   </NavLink>
+                 </div>
+                 <div className="shrink-0">
+-                  <NavLink to="wlan" className={({ isActive }) => (isActive ? "active" : "")}>
+-                    <div className="flex items-center gap-x-2 rounded-md px-2.5 py-2.5 text-sm transition-colors hover:bg-slate-100 in-[.active]:bg-blue-50 in-[.active]:text-blue-700! md:in-[.active]:bg-transparent dark:hover:bg-slate-700 dark:in-[.active]:bg-blue-900 dark:in-[.active]:text-blue-200! dark:md:in-[.active]:bg-transparent">
+-                      <LuWifi className="h-4.5 w-4.5 shrink-0" />
+-                      <h1>{t("WLAN")}</h1>
+-                    </div>
+-                  </NavLink>
+-                </div>
+-                <div className="shrink-0">
+-                  <NavLink
+-                    to="network-sharing"
+-                    className={({ isActive }) => (isActive ? "active" : "")}
+-                  >
+-                    <div className="flex items-center gap-x-2 rounded-md px-2.5 py-2.5 text-sm transition-colors hover:bg-slate-100 in-[.active]:bg-blue-50 in-[.active]:text-blue-700! md:in-[.active]:bg-transparent dark:hover:bg-slate-700 dark:in-[.active]:bg-blue-900 dark:in-[.active]:text-blue-200! dark:md:in-[.active]:bg-transparent">
+-                      <LuShare2 className="h-4.5 w-4.5 shrink-0" />
+-                      <h1>{t("Network Sharing")}</h1>
+-                    </div>
+-                  </NavLink>
+-                </div>
+-                <div className="shrink-0">
+                   <NavLink to="vpn" className={({ isActive }) => (isActive ? "active" : "")}>
+                     <div className="flex items-center gap-x-2 rounded-md px-2.5 py-2.5 text-sm transition-colors hover:bg-slate-100 in-[.active]:bg-blue-50 in-[.active]:text-blue-700! md:in-[.active]:bg-transparent dark:hover:bg-slate-700 dark:in-[.active]:bg-blue-900 dark:in-[.active]:text-blue-200! dark:md:in-[.active]:bg-transparent">
+                       <LuKeyRound className="h-4.5 w-4.5 shrink-0" />
+--- a/ui/src/main.tsx
++++ b/ui/src/main.tsx
+@@ -33,15 +33,12 @@
+ import SettingsEncodingRoute from "@routes/devices.$id.settings.encoding";
+ import SettingsOcrRoute from "@routes/devices.$id.settings.ocr";
+ import SettingsVpnRoute from "@routes/devices.$id.vpn";
+-import SettingsVpnInstallerRoute from "@routes/devices.$id.vpn.installer";
+ import SettingsGeneralIndexRoute from "@routes/devices.$id.settings.general._index";
+ import SettingsNetworkRoute from "@routes/devices.$id.settings.network";
+-import SettingsNetworkSharingRoute from "@routes/devices.$id.settings.network-sharing";
+ import SecurityAccessLocalAuthRoute from "@routes/devices.$id.settings.access.local-auth";
+ import { MacrosSection } from "@/components/MacrosSection";
+ import SettingsMacrosAddRoute from "@routes/devices.$id.settings.macros.add";
+ import SettingsMacrosEditRoute from "@routes/devices.$id.settings.macros.edit";
+-import SettingsWlanRoute from "@routes/devices.$id.settings.wlan";
+ import SettingsSystemInfoRoute from "@routes/devices.$id.settings.system";
+ import SettingsLicensesRoute from "@routes/devices.$id.settings.licenses";
+ // Standalone protocol test/debug panel. Registered at the top level
+@@ -150,14 +147,6 @@
+             element: <SettingsNetworkRoute />,
+           },
+           {
+-            path: "network-sharing",
+-            element: <SettingsNetworkSharingRoute />,
+-          },
+-          {
+-            path: "wlan",
+-            element: <SettingsWlanRoute />,
+-          },
+-          {
+             path: "system",
+             element: <SettingsSystemInfoRoute />,
+           },
+@@ -167,10 +156,6 @@
+               {
+                 index: true,
+                 element: <SettingsVpnRoute />,
+-              },
+-              {
+-                path: "install-tailscale",
+-                element: <SettingsVpnInstallerRoute type="tailscale" />,
+               },
+             ],
+           },
+--- a/ui/src/routes/devices.$id.settings.advanced.tsx
++++ b/ui/src/routes/devices.$id.settings.advanced.tsx
+@@ -9,7 +9,6 @@
+ import { Button } from "../components/Button";
+ import { SettingsPageHeader } from "../components/SettingsPageheader";
+ import { SshKeysEditor } from "../components/SshKeysEditor";
+-import { WlanCountry } from "../components/WlanCountry";
+ 
+ import { SettingsItem } from "./devices.$id.settings";
+ 
+@@ -100,13 +99,6 @@
+         */}
+ 
+         <SettingsItem
+-          title={t("SettingsAdvanced.WlanCountry.Title")}
+-          description={t("SettingsAdvanced.WlanCountry.Description")}
+-        >
+-          <WlanCountry />
+-        </SettingsItem>
+-
+-        <SettingsItem
+           title={t("SettingsAdvanced.BootMenu.Title")}
+           description={t("SettingsAdvanced.BootMenu.Description")}
+         >

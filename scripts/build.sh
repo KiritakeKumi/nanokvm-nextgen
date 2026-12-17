@@ -36,7 +36,7 @@ fetch RevySR/linux "$kernel" linux
     echo 'dtb-$(CONFIG_ARCH_SOPHGO) += sg2002-nanokvm.dtb' >> "$dts/Makefile"
     KCONFIG_ALLCONFIG="$base/board/linux.config" make alldefconfig
     for opt in ARCH_SOPHGO PINCTRL_SOPHGO_SG2002 CLK_SOPHGO_CV1800 CMDLINE_FORCE \
-        MMC_SDHCI_OF_DWCMSHC EXT4_FS MUX_MMIO DMA_CMA DWMAC_SOPHGO USB_CONFIGFS_F_HID \
+        MMC_SDHCI_OF_DWCMSHC EXT4_FS MUX_MMIO TUN IP_MULTIPLE_TABLES DMA_CMA DWMAC_SOPHGO USB_CONFIGFS_F_HID \
         VIDEO_LT6911UXE VIDEO_SOPHGO_SG2002_CSI GPIO_DWAPB I2C_DESIGNWARE_PLATFORM; do
         grep -qx "CONFIG_$opt=y" .config || { echo "Missing $opt"; exit 1; }
     done
@@ -69,6 +69,9 @@ fetch leafkvm/controller "$ui" controller
     # This firmware is not distributed through LeafKVM's prod server; hide
     # the updater that would only fail there.
     git apply "$base/board/ota-off-ui.patch"
+    git apply "$base/board/system-info-ui.patch"
+    git apply "$base/board/no-wlan-ui.patch"
+    python3 "$base/backend/patch.py"
     cd ui
     npm ci --no-audit --no-fund
     npm run build
@@ -79,7 +82,7 @@ cp -r "$w/controller/ui/dist" "$root/www/static"
 cp "$w/controller/ui/LICENSE" "$root/www/static/LICENSE-UI"
 cp "$w/controller/crates/LICENSE" "$root/www/static/LICENSE-SERVER"
 printf 'SW_VERSION=%s\nFIRMWARE_LABEL=nanokvm-%s\n' "$(git show -s --format=%ct)" "$(git rev-parse --short=12 HEAD)" > "$root/etc/nanokvm-version"
-chmod +x "$root/usr/bin/get-system-version" "$root/etc/init.d/S80nanokvm" "$root/usr/bin/"kvm-*
+chmod +x "$root/usr/bin/get-system-version" "$root/etc/init.d/"S* "$root/usr/bin/"kvm-*
 
 fetch buildroot/buildroot "$br" buildroot
 cp board/buildroot.config "$w/defconfig"
@@ -88,6 +91,23 @@ echo "BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES=\"$base/board/busybox.config\"" 
 make -C "$w/buildroot" BR2_DEFCONFIG="$w/defconfig" defconfig
 make -C "$w/buildroot" BR2_JLEVEL="$jobs" libopenssl
 bash scripts/server.sh
+
+# VPN clients are shipped preinstalled; image builds do not depend on
+# the target being online.
+(
+    cd "$w"
+    curl -fsSL --retry 4 https://pkgs.tailscale.com/stable/tailscale_1.106.6_riscv64.tgz -o tailscale.tgz
+    test "$(sha256sum tailscale.tgz | cut -d' ' -f1)" = "7412ded7d6a69540fd677395d421c843413c5d1d498005ff07a6608c2057e61a"
+    mkdir -p tailscale
+    tar -xzf tailscale.tgz -C tailscale --strip-components=1
+    install -Dm755 tailscale/tailscaled "$root/usr/bin/tailscaled"
+    install -Dm755 tailscale/tailscale "$root/usr/bin/tailscale"
+    curl -fsSL --retry 4 https://get.latchet.dev/0.2.0/latchet-linux-riscv64.tar.gz -o latchet.tgz
+    test "$(sha256sum latchet.tgz | cut -d' ' -f1)" = "1a8dbdc37e120dea50a4f9858d7d68fc93637450c2c3b6c8afa073f4251a2afe"
+    mkdir -p latchet
+    tar -xzf latchet.tgz -C latchet
+    install -Dm755 latchet/latchet "$root/usr/bin/latchet"
+)
 
 fw=https://raw.githubusercontent.com/sophgo/ramdisk/1ec8fcb63a358c17c369bac38eb42dc16f30a3bb/rootfs/common_musl_riscv64/usr/share/fw_vcodec
 (
@@ -109,5 +129,11 @@ test -x "$target/usr/sbin/dropbear"
 test -x "$target/etc/init.d/S50dropbear"
 test -x "$target/usr/bin/leafkvm-server"
 test -x "$target/usr/bin/nanokvm-capture"
+for bin in tailscaled tailscale latchet; do
+    test -x "$target/usr/bin/$bin"
+done
+test -r "$target/etc/vpn-service.sh"
+test -x "$target/etc/init.d/S90tailscale"
+test -x "$target/etc/init.d/S91latchet"
 grep -qx 'BR2_TARGET_GENERIC_ROOT_PASSWD="root"' out/buildroot.config
 bash scripts/image.sh

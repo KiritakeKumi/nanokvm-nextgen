@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 base=$PWD
+rustc --edition 2021 --test backend/annex_b.rs -o work/test-annex-b
+work/test-annex-b
 cd work/controller
+for patch in ota-off-ui system-info-ui no-wlan-ui; do
+    git apply "$base/board/$patch.patch"
+done
 python3 "$base/backend/patch.py"
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --locked -p leafkvm-server --no-default-features
 (cd ui && npm ci --no-audit --no-fund && npm run build)

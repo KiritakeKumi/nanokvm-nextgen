@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['backend/**', 'tests/**', 'scripts/build.sh', '.github/workflows/playback.yml']
+    paths: ['backend/**', 'board/*.patch', 'overlay/etc/**', 'tests/**', 'scripts/build.sh', '.github/workflows/playback.yml']
   pull_request:
 permissions:
   contents: read
@@ -18,6 +18,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Check VPN service controls
+        run: bash tests/vpn.sh
       - name: Prepare native test host
         run: |
           sudo apt-get update
