@@ -13,6 +13,10 @@ case "$1" in
         fi
         modprobe coda-vpu || echo "CODA/JPU unavailable"
         modprobe wave4 || echo "Wave4 unavailable"
+        # The LeafKVM USB gadget (HID keyboard/mouse) is built through
+        # configfs; the base image does not mount it.
+        grep -q ' /sys/kernel/config ' /proc/mounts ||
+            mount -t configfs none /sys/kernel/config || exit 1
         umask 077
         mkdir -p /userdata/leafkvm /userdata/leafkvm-files
         start-stop-daemon -S -b -m -p /run/leafkvm.pid -x /usr/bin/leafkvm-server \

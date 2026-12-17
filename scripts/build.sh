@@ -65,7 +65,11 @@ fetch RevySR/linux "$kernel" linux
 if [[ ${1:-} == --bridge ]]; then exit 0; fi
 fetch leafkvm/controller "$ui" controller
 (
-    cd "$w/controller/ui"
+    cd "$w/controller"
+    # This firmware is not distributed through LeafKVM's prod server; hide
+    # the updater that would only fail there.
+    git apply "$base/board/ota-off-ui.patch"
+    cd ui
     npm ci --no-audit --no-fund
     npm run build
     test -s dist/index.html

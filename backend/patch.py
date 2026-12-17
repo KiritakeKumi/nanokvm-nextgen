@@ -1,5 +1,6 @@
 """Adapt the pinned controller's non-Rockchip build to SG2002."""
 from pathlib import Path
+import subprocess
 
 src = Path("crates/leafkvm-server/src")
 video = src / "media/video/mod.rs"
@@ -39,3 +40,10 @@ s = rtc.read_text()
 s = s[:s.index("    // Use the dedicated H.265 helper")] + s[s.index("    // BEST_EXPERIENCE enables"):]
 # The fixed-rate CODA encoder has no Rockchip auto-bitrate controller.
 rtc.write_text(s.replace("let auto = auto_bitrate::auto_mode();", "let auto = false;"))
+
+# This firmware is installed by writing an SD image, not LeafKVM's OTA
+# prod-server flow; refuse the update/check/cancel requests outright.
+subprocess.run(
+    ["git", "apply", str(Path(__file__).resolve().parents[1] / "board/ota-off.patch")],
+    check=True,
+)

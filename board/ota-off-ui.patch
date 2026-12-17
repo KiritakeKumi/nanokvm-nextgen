@@ -1,0 +1,61 @@
+--- a/ui/src/routes/devices.$id.settings.tsx
++++ b/ui/src/routes/devices.$id.settings.tsx
+@@ -13,7 +13,6 @@
+   LuNetwork,
+   LuShare2,
+   LuWifi,
+-  LuSquareArrowUp,
+   LuKeyRound,
+   LuInfo,
+   LuScanText,
+@@ -259,14 +258,6 @@
+                   </NavLink>
+                 </div>
+                 <div className="shrink-0">
+-                  <NavLink to="update" className={({ isActive }) => (isActive ? "active" : "")}>
+-                    <div className="flex items-center gap-x-2 rounded-md px-2.5 py-2.5 text-sm transition-colors hover:bg-slate-100 in-[.active]:bg-blue-50 in-[.active]:text-blue-700! md:in-[.active]:bg-transparent dark:hover:bg-slate-700 dark:in-[.active]:bg-blue-900 dark:in-[.active]:text-blue-200! dark:md:in-[.active]:bg-transparent">
+-                      <LuSquareArrowUp className="h-4.5 w-4.5 shrink-0" />
+-                      <h1>{t("SystemUpdate")}</h1>
+-                    </div>
+-                  </NavLink>
+-                </div>
+-                <div className="shrink-0">
+                   <NavLink to="advanced" className={({ isActive }) => (isActive ? "active" : "")}>
+                     <div className="flex items-center gap-x-2 rounded-md px-2.5 py-2.5 text-sm transition-colors hover:bg-slate-100 in-[.active]:bg-blue-50 in-[.active]:text-blue-700! md:in-[.active]:bg-transparent dark:hover:bg-slate-700 dark:in-[.active]:bg-blue-900 dark:in-[.active]:text-blue-200! dark:md:in-[.active]:bg-transparent">
+                       <LuWrench className="h-4.5 w-4.5 shrink-0" />
+--- a/ui/src/routes/devices.$id.settings.general._index.tsx
++++ b/ui/src/routes/devices.$id.settings.general._index.tsx
+@@ -168,12 +168,6 @@
+               </>
+             }
+           >
+-            <Button
+-              size="SM"
+-              theme="light"
+-              text={t("SettingsGeneral.UpdateShortcut.Button")}
+-              onClick={() => navigateTo("/settings/update")}
+-            />
+           </SettingsItem>
+           <SettingsItem title={t("SettingsGeneral.Reboot")} description={t("Reboot the device")}>
+             <Button
+--- a/ui/src/main.tsx
++++ b/ui/src/main.tsx
+@@ -42,7 +42,6 @@
+ import SettingsMacrosAddRoute from "@routes/devices.$id.settings.macros.add";
+ import SettingsMacrosEditRoute from "@routes/devices.$id.settings.macros.edit";
+ import SettingsWlanRoute from "@routes/devices.$id.settings.wlan";
+-import SettingsUpdateRoute from "@routes/devices.$id.settings.update";
+ import SettingsSystemInfoRoute from "@routes/devices.$id.settings.system";
+ import SettingsLicensesRoute from "@routes/devices.$id.settings.licenses";
+ // Standalone protocol test/debug panel. Registered at the top level
+@@ -161,10 +160,6 @@
+           {
+             path: "system",
+             element: <SettingsSystemInfoRoute />,
+-          },
+-          {
+-            path: "update",
+-            element: <SettingsUpdateRoute />,
+           },
+           {
+             path: "vpn",

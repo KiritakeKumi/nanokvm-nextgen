@@ -1,0 +1,45 @@
+--- a/crates/leafkvm-server/src/dispatch.rs
++++ b/crates/leafkvm-server/src/dispatch.rs
+@@ -484,22 +484,30 @@
+         },
+         // The ack means the update started; progress reaches every
+         // realtime client via the ota_state property.
+-        Req::StartOta(r) => match crate::ota::start(r).await {
+-            Ok(()) => ok(id),
+-            Err(e) => failed(id, "failed to start the OTA update", &e),
+-        },
++        Req::StartOta(_) => error(
++            id,
++            Code::NotImplemented,
++            "firmware updates are not supported on this device",
++            "",
++        ),
+         // Also the "reset a failed/unwanted update" action; reverts a
+         // pending A/B flip.
+-        Req::CancelOta(_) => match crate::ota::cancel().await {
+-            Ok(()) => ok(id),
+-            Err(e) => failed(id, "failed to cancel the OTA update", &e),
+-        },
++        Req::CancelOta(_) => error(
++            id,
++            Code::NotImplemented,
++            "firmware updates are not supported on this device",
++            "",
++        ),
+         // The ack means the check is queued; the result reaches every
+         // realtime client via the ota_update_check_state property.
+-        Req::CheckOtaUpdates(r) => {
+-            crate::ota::start_check(r.show_all);
+-            ok(id)
+-        }
++        // This firmware is not distributed through LeafKVM's prod server;
++        // there is no OTA slot to update, so the check is refused outright.
++        Req::CheckOtaUpdates(_) => error(
++            id,
++            Code::NotImplemented,
++            "firmware updates are not supported on this device",
++            "",
++        ),
+         Req::SignNonce(r) => {
+             let Ok(nonce) = <[u8; 32]>::try_from(r.nonce.as_slice()) else {
+                 return error(

@@ -31,3 +31,8 @@ source = source.replace(signature, signature + "\t\t\t\tconst struct v4l2_subdev
 bridge.write_text(source.replace(call, "lt6911uxe_set_format(sd, NULL, state, &fmt)"))
 
 subprocess.run(["git", "apply", str(Path(__file__).resolve().parents[1] / "board/lt6911c.patch")], check=True)
+
+# LeafKVM's HID overwrite mode: report writes never block, and only the
+# newest state is parked per report ID. The server's configfs backend
+# requires the `overwrite` function attribute.
+subprocess.run(["git", "apply", str(Path(__file__).resolve().parents[1] / "board/f_hid-overwrite.patch")], check=True)
