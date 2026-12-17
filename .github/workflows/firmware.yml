@@ -1,49 +1,96 @@
 name: SG2002 development firmware
 on:
   workflow_dispatch:
+    inputs:
+      kernel_only:
+        description: Build the kernel and bridge module only
+        type: boolean
+        default: false
   push:
     branches: [main]
   pull_request:
 permissions:
   contents: read
 jobs:
-  bridge:
+  firmware:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 120
+    env:
+      CACHE_PLATFORM: noble-x64-v1
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: |
+      - name: Install cross compiler and kernel tools
+        id: toolchain
+        run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-riscv64-linux-gnu bison flex libssl-dev libelf-dev bc kmod
-          bash scripts/build.sh --bridge
+          sudo apt-get install -y gcc-riscv64-linux-gnu bison flex libssl-dev libelf-dev bc kmod ccache
+          key=$(dpkg-query -W gcc g++ gcc-riscv64-linux-gnu ccache | sha256sum | cut -c1-16)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: kernel-cache
+        with:
+          path: work/cache/linux-ccache
+          key: ${{ env.CACHE_PLATFORM }}-linux-${{ steps.toolchain.outputs.key }}-${{ hashFiles('scripts/build.sh', 'scripts/port.py', 'board/linux.config', 'board/lt6911c.patch', 'board/f_hid-overwrite.patch', 'board/mac-efuse.patch', 'board/vpss-clocks.patch') }}
+          restore-keys: ${{ env.CACHE_PLATFORM }}-linux-${{ steps.toolchain.outputs.key }}-
+      - name: Build Linux and the bridge module
+        env:
+          NANOKVM_KERNEL_CCACHE: '1'
+          CCACHE_DIR: ${{ github.workspace }}/work/cache/linux-ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 500M
+        run: bash scripts/build.sh --kernel-with-bridge
       - uses: actions/upload-artifact@v4
         with:
           name: sg2002-bridge
           path: out/nano_lt6911c.ko
           if-no-files-found: error
-  firmware:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
+      - uses: actions/cache/save@v4
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
         with:
-          persist-credentials: false
+          path: work/cache/linux-ccache
+          key: ${{ steps.kernel-cache.outputs.cache-primary-key }}
       - uses: actions/setup-node@v4
+        if: ${{ !inputs.kernel_only }}
         with:
           node-version: '24'
-      - name: Install cross compiler and image tools
+      - name: Install userspace and image tools
+        if: ${{ !inputs.kernel_only }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-riscv64-linux-gnu bison flex libssl-dev libelf-dev \
-            bc cpio rsync file unzip gettext libncurses-dev python3-setuptools \
-            u-boot-tools device-tree-compiler dosfstools mtools e2fsprogs fdisk kmod xz-utils protobuf-compiler qemu-user
+          sudo apt-get install -y cpio rsync file unzip gettext libncurses-dev python3-setuptools \
+            u-boot-tools device-tree-compiler dosfstools mtools e2fsprogs fdisk xz-utils protobuf-compiler qemu-user
           rustup target add riscv64gc-unknown-linux-gnu
-      - name: Build UI, Linux, Buildroot and SD image
-        run: bash scripts/build.sh
+      - uses: actions/cache@v4
+        if: ${{ !inputs.kernel_only }}
+        with:
+          path: work/cache/buildroot-ccache
+          key: ${{ env.CACHE_PLATFORM }}-buildroot-${{ steps.toolchain.outputs.key }}-${{ hashFiles('scripts/build.sh', 'board/buildroot.config', 'board/busybox.config') }}
+          restore-keys: ${{ env.CACHE_PLATFORM }}-buildroot-${{ steps.toolchain.outputs.key }}-
+      - uses: actions/cache@v4
+        if: ${{ !inputs.kernel_only }}
+        with:
+          path: |
+            work/cache/buildroot-dl
+            ~/.npm/_cacache
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ env.CACHE_PLATFORM }}-downloads-${{ hashFiles('scripts/build.sh', 'board/buildroot.config') }}
+          restore-keys: ${{ env.CACHE_PLATFORM }}-downloads-
+      - name: Build UI, Buildroot and SD image
+        if: ${{ !inputs.kernel_only }}
+        env:
+          BR2_CCACHE_DIR: ${{ github.workspace }}/work/cache/buildroot-ccache
+          BR2_DL_DIR: ${{ github.workspace }}/work/cache/buildroot-dl
+          CCACHE_COMPILERCHECK: content
+        run: bash scripts/build.sh --userspace
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.kernel_only }}
         with:
           name: nanokvm-sg2002-dev
-          path: out/
+          path: |
+            out/
+            !out/nano_lt6911c.ko
           if-no-files-found: error

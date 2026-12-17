@@ -23,18 +23,23 @@ fetch() {
     )
 }
 
-cp -r overlay "$w/root"
 root=$w/root
-fetch georgewhewell/nixos-nanokvm "$ports" ports
-fetch RevySR/linux "$kernel" linux
-(
+build_kernel() (
+    cp -r overlay "$root"
+    fetch georgewhewell/nixos-nanokvm "$ports" ports
+    fetch RevySR/linux "$kernel" linux
     cd "$w/linux"
     python3 "$base/scripts/port.py" "$w/ports"
     export ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu-
+    local_make=(make)
+    if [[ ${NANOKVM_KERNEL_CCACHE:-0} == 1 ]]; then
+        local_make+=("CC=ccache ${CROSS_COMPILE}gcc" "HOSTCC=ccache gcc" "HOSTCXX=ccache g++")
+        ccache --zero-stats
+    fi
     dts=arch/riscv/boot/dts/sophgo
     cp "$base/board/"{sg2002-nanokvm.dts,capture.dtsi} "$dts/"
     echo 'dtb-$(CONFIG_ARCH_SOPHGO) += sg2002-nanokvm.dtb' >> "$dts/Makefile"
-    KCONFIG_ALLCONFIG="$base/board/linux.config" make alldefconfig
+    KCONFIG_ALLCONFIG="$base/board/linux.config" "${local_make[@]}" alldefconfig
     for opt in ARCH_SOPHGO PINCTRL_SOPHGO_SG2002 CLK_SOPHGO_CV1800 CMDLINE_FORCE \
         MMC_SDHCI_OF_DWCMSHC EXT4_FS MUX_MMIO TUN IP_MULTIPLE_TABLES DMA_CMA DWMAC_SOPHGO USB_CONFIGFS_F_HID \
         VIDEO_LT6911UXE VIDEO_SOPHGO_SG2002_CSI GPIO_DWAPB I2C_DESIGNWARE_PLATFORM; do
@@ -44,20 +49,22 @@ fetch RevySR/linux "$kernel" linux
     grep -qx CONFIG_VIDEO_WAVE4_VPU=m .config
     grep -qx CONFIG_PM=y .config
     grep -qx CONFIG_VIDEO_SOPHGO_SG2002_VPSS=m .config
-    make -j"$jobs" drivers/media/i2c/lt6911uxe.o drivers/media/platform/sophgo/sg2002-capture.o sophgo/sg2002-nanokvm.dtb
-    make -j"$jobs" Image modules
-    if [[ ${1:-} == --bridge ]]; then
+    "${local_make[@]}" -j"$jobs" sophgo/sg2002-nanokvm.dtb Image modules
+    if [[ $1 == --bridge || $1 == --kernel-with-bridge ]]; then
         # Alternative name lets an existing 7.4-rc4 system rebind without reflashing.
         mkdir "$w/bridge"
         sed 's/\.name = "lt6911uxe"/.name = "nano-lt6911c"/' \
             drivers/media/i2c/lt6911uxe.c > "$w/bridge/nano_lt6911c.c"
         echo 'obj-m := nano_lt6911c.o' > "$w/bridge/Makefile"
-        make M="$w/bridge" modules
+        "${local_make[@]}" M="$w/bridge" modules
         cp "$w/bridge/nano_lt6911c.ko" "$base/out/"
-        exit 0
     fi
-    make INSTALL_MOD_PATH="$root" INSTALL_MOD_STRIP=1 modules_install
-    release=$(make -s kernelrelease)
+    if [[ ${NANOKVM_KERNEL_CCACHE:-0} == 1 ]]; then
+        ccache --show-stats
+    fi
+    if [[ $1 == --bridge ]]; then exit 0; fi
+    "${local_make[@]}" INSTALL_MOD_PATH="$root" INSTALL_MOD_STRIP=1 modules_install
+    release=$("${local_make[@]}" -s kernelrelease)
     test -f "$root/lib/modules/$release/kernel/drivers/media/platform/sophgo/sg2002-vpss.ko"
     unlink "$root/lib/modules/$release/build" || :
     depmod -b "$root" "$release"
@@ -65,7 +72,12 @@ fetch RevySR/linux "$kernel" linux
     cp "$dts/sg2002-nanokvm.dtb" "$w/nanokvm.dtb"
     cp .config "$base/out/linux.config"
 )
-if [[ ${1:-} == --bridge ]]; then exit 0; fi
+case ${1:-} in
+    '') build_kernel '' ;;
+    --bridge|--kernel-with-bridge) build_kernel "$1"; exit 0 ;;
+    --userspace) test -s "$w/Image" && test -s "$w/nanokvm.dtb" && test -s out/linux.config || exit 1 ;;
+    *) echo "Unknown build mode: $1" >&2; exit 2 ;;
+esac
 fetch leafkvm/controller "$ui" controller
 (
     cd "$w/controller"
@@ -91,7 +103,13 @@ fetch buildroot/buildroot "$br" buildroot
 cp board/buildroot.config "$w/defconfig"
 echo "BR2_ROOTFS_OVERLAY=\"$root\"" >> "$w/defconfig"
 echo "BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES=\"$base/board/busybox.config\"" >> "$w/defconfig"
+if [[ -n ${BR2_CCACHE_DIR:-} ]]; then
+    printf '%s\n' 'BR2_CCACHE=y' 'BR2_CCACHE_INITIAL_SETUP="--max-size=750M --zero-stats"' >> "$w/defconfig"
+fi
 make -C "$w/buildroot" BR2_DEFCONFIG="$w/defconfig" defconfig
+if [[ -n ${BR2_CCACHE_DIR:-} ]]; then
+    grep -qx BR2_CCACHE=y "$w/buildroot/.config"
+fi
 make -C "$w/buildroot" BR2_JLEVEL="$jobs" libopenssl
 bash scripts/server.sh
 
@@ -124,6 +142,9 @@ fw=https://raw.githubusercontent.com/sophgo/ramdisk/1ec8fcb63a358c17c369bac38eb4
 )
 
 make -C "$w/buildroot" BR2_JLEVEL="$jobs"
+if [[ -n ${BR2_CCACHE_DIR:-} ]]; then
+    make -C "$w/buildroot" ccache-stats
+fi
 cp "$w/buildroot/.config" out/buildroot.config
 test -x "$w/buildroot/output/target/usr/bin/v4l2-ctl"
 test -x "$w/buildroot/output/target/usr/bin/media-ctl"
