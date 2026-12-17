@@ -23,29 +23,8 @@ fetch() {
     )
 }
 
-fetch leafkvm/controller "$ui" controller
-(
-    cd "$w/controller/ui"
-    npm ci --no-audit --no-fund
-    npm run build
-    test -s dist/index.html
-)
 cp -r overlay "$w/root"
 root=$w/root
-mkdir -p "$root/www"
-cp -r "$w/controller/ui/dist" "$root/www/static"
-cp "$w/controller/ui/LICENSE" "$root/www/static/LICENSE-UI"
-cp "$w/controller/crates/LICENSE" "$root/www/static/LICENSE-SERVER"
-chmod +x "$root/etc/init.d/S80nanokvm" "$root/usr/bin/"kvm-*
-
-fetch buildroot/buildroot "$br" buildroot
-cp board/buildroot.config "$w/defconfig"
-echo "BR2_ROOTFS_OVERLAY=\"$root\"" >> "$w/defconfig"
-echo "BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES=\"$base/board/busybox.config\"" >> "$w/defconfig"
-make -C "$w/buildroot" BR2_DEFCONFIG="$w/defconfig" defconfig
-make -C "$w/buildroot" BR2_JLEVEL="$jobs" libopenssl
-bash scripts/server.sh
-
 fetch georgewhewell/nixos-nanokvm "$ports" ports
 fetch RevySR/linux "$kernel" linux
 (
@@ -65,6 +44,16 @@ fetch RevySR/linux "$kernel" linux
     grep -qx CONFIG_VIDEO_WAVE4_VPU=m .config
     make -j"$jobs" drivers/media/i2c/lt6911uxe.o drivers/media/platform/sophgo/sg2002-capture.o sophgo/sg2002-nanokvm.dtb
     make -j"$jobs" Image modules
+    if [[ ${1:-} == --bridge ]]; then
+        # Alternative name lets an existing 7.4-rc4 system rebind without reflashing.
+        mkdir "$w/bridge"
+        sed 's/\.name = "lt6911uxe"/.name = "nano-lt6911c"/' \
+            drivers/media/i2c/lt6911uxe.c > "$w/bridge/nano_lt6911c.c"
+        echo 'obj-m := nano_lt6911c.o' > "$w/bridge/Makefile"
+        make M="$w/bridge" modules
+        cp "$w/bridge/nano_lt6911c.ko" "$base/out/"
+        exit 0
+    fi
     make INSTALL_MOD_PATH="$root" INSTALL_MOD_STRIP=1 modules_install
     release=$(make -s kernelrelease)
     unlink "$root/lib/modules/$release/build" || :
@@ -73,6 +62,29 @@ fetch RevySR/linux "$kernel" linux
     cp "$dts/sg2002-nanokvm.dtb" "$w/nanokvm.dtb"
     cp .config "$base/out/linux.config"
 )
+if [[ ${1:-} == --bridge ]]; then exit 0; fi
+fetch leafkvm/controller "$ui" controller
+(
+    cd "$w/controller/ui"
+    npm ci --no-audit --no-fund
+    npm run build
+    test -s dist/index.html
+)
+mkdir -p "$root/www"
+cp -r "$w/controller/ui/dist" "$root/www/static"
+cp "$w/controller/ui/LICENSE" "$root/www/static/LICENSE-UI"
+cp "$w/controller/crates/LICENSE" "$root/www/static/LICENSE-SERVER"
+printf 'SW_VERSION=%s\nFIRMWARE_LABEL=nanokvm-%s\n' "$(git show -s --format=%ct)" "$(git rev-parse --short=12 HEAD)" > "$root/etc/nanokvm-version"
+chmod +x "$root/usr/bin/get-system-version" "$root/etc/init.d/S80nanokvm" "$root/usr/bin/"kvm-*
+
+fetch buildroot/buildroot "$br" buildroot
+cp board/buildroot.config "$w/defconfig"
+echo "BR2_ROOTFS_OVERLAY=\"$root\"" >> "$w/defconfig"
+echo "BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES=\"$base/board/busybox.config\"" >> "$w/defconfig"
+make -C "$w/buildroot" BR2_DEFCONFIG="$w/defconfig" defconfig
+make -C "$w/buildroot" BR2_JLEVEL="$jobs" libopenssl
+bash scripts/server.sh
+
 fw=https://raw.githubusercontent.com/sophgo/ramdisk/1ec8fcb63a358c17c369bac38eb42dc16f30a3bb/rootfs/common_musl_riscv64/usr/share/fw_vcodec
 (
     cd "$w"

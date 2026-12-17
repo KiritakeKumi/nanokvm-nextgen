@@ -29,3 +29,5 @@ if source.count(signature) != 2 or source.count(call) != 1:
     raise ValueError("Unexpected LT6911UXE format API")
 source = source.replace(signature, signature + "\t\t\t\tconst struct v4l2_subdev_client_info *ci,\n", 1)
 bridge.write_text(source.replace(call, "lt6911uxe_set_format(sd, NULL, state, &fmt)"))
+
+subprocess.run(["git", "apply", str(Path(__file__).resolve().parents[1] / "board/lt6911c.patch")], check=True)

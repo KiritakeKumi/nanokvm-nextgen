@@ -1,0 +1,175 @@
+--- a/drivers/media/i2c/lt6911uxe.c
++++ b/drivers/media/i2c/lt6911uxe.c
+@@ -121,3 +121,4 @@
+ 	struct gpio_desc *irq_gpio;
+-	bool is_uxc;
++	bool polled;
++	bool is_c;
+ 	bool uxc_streaming;
+@@ -276,3 +277,3 @@
+ 	/* UXC has no HPD IRQ; UXE refreshes cur_mode from its IRQ handler. */
+-	if (!lt6911uxe->is_uxc)
++	if (!lt6911uxe->polled)
+ 		return -ENOIOCTLCMD;
+@@ -317,3 +318,3 @@
+ 
+-	if (lt6911uxe->is_uxc) {
++	if (lt6911uxe->polled) {
+ 		struct lt6911uxe_mode mode = lt6911uxe->cur_mode;
+@@ -327,13 +328,10 @@
+ 		cci_write(lt6911uxe->regmap, REG_LT6911_ENABLE_I2C, 0x1, &ret);
+-		cci_read(lt6911uxe->regmap, REG_LT6911UXC_HDMI_STATUS,
+-			 &status, &ret);
+-		if (ret)
+-			goto uxc_disable;
+-
+-		switch (status) {
+-		case LT6911UXC_HDMI_STABLE:
+-			cci_read(lt6911uxe->regmap, REG_LT6911UXC_H_ACTIVE,
+-				 &width, &ret);
+-			cci_read(lt6911uxe->regmap, REG_LT6911UXC_V_ACTIVE,
+-				 &height, &ret);
++		if (lt6911uxe->is_c) {
++			/* LT6911C (0x1605) measures horizontal values in pixel pairs.
++			 * Its firmware sets up the CSI transmitter and timing monitor.
++			 */
++			cci_read(lt6911uxe->regmap, CCI_REG16(0xd289), &half_htotal, &ret);
++			cci_read(lt6911uxe->regmap, CCI_REG16(0xd28b), &half_width, &ret);
++			cci_read(lt6911uxe->regmap, CCI_REG16(0xd296), &height, &ret);
++			cci_read(lt6911uxe->regmap, CCI_REG16(0xd29e), &vtotal, &ret);
+ 			if (ret)
+@@ -341,26 +339,4 @@
+ 
+-			if (!width || width > 3840 || !height || height > 2160) {
+-				dev_dbg(&client->dev,
+-					"invalid UXC width or height: %llu x %llu\n",
+-					width, height);
+-				ret = -EINVAL;
+-				goto uxc_disable;
+-			}
+-
+-			mode.width = width;
+-			mode.height = height;
+-			mode.fps = LT6911_DEFAULT_FPS;
+-			mode.htotal = width + 160;
+-			mode.vtotal = height + 45;
+-
+-			pixel_clk = (u64)mode.htotal * mode.vtotal *
+-				    LT6911_DEFAULT_FPS;
+-			mode.pixel_clk = pixel_clk;
+-			mode.link_freq = div_u64(pixel_clk * 16, mode.lanes);
+-			break;
+-
+-		case LT6911UXC_HDMI_UNSTABLE:
+-		default:
++			mode.width = 0;
+ 			mode.height = 0;
+-			mode.width = 0;
+ 			mode.htotal = 0;
+@@ -370,4 +346,64 @@
+ 			mode.pixel_clk = 0;
+-			ret = -ENOLINK;
+-			break;
++			if (!half_width || half_width > 1920 || !height ||
++			    height > 2160 || half_htotal <= half_width ||
++			    half_htotal > 4096 || vtotal <= height || vtotal > 4096) {
++				ret = -ENOLINK;
++			} else {
++				mode.width = half_width * 2;
++				mode.height = height;
++				mode.htotal = half_htotal * 2;
++				mode.vtotal = vtotal;
++				/* Nominal refresh, as for the UXC fallback. */
++				mode.fps = LT6911_DEFAULT_FPS;
++				pixel_clk = (u64)mode.htotal * mode.vtotal * mode.fps;
++				mode.pixel_clk = pixel_clk;
++				mode.link_freq = div_u64(pixel_clk * 16, mode.lanes);
++			}
++		} else {
++			cci_read(lt6911uxe->regmap, REG_LT6911UXC_HDMI_STATUS,
++				 &status, &ret);
++			if (ret)
++				goto uxc_disable;
++
++			switch (status) {
++			case LT6911UXC_HDMI_STABLE:
++				cci_read(lt6911uxe->regmap, REG_LT6911UXC_H_ACTIVE,
++					 &width, &ret);
++				cci_read(lt6911uxe->regmap, REG_LT6911UXC_V_ACTIVE,
++					 &height, &ret);
++				if (ret)
++					goto uxc_disable;
++
++				if (!width || width > 3840 || !height || height > 2160) {
++					dev_dbg(&client->dev,
++						"invalid UXC width or height: %llu x %llu\n",
++						width, height);
++					ret = -EINVAL;
++					goto uxc_disable;
++				}
++
++				mode.width = width;
++				mode.height = height;
++				mode.fps = LT6911_DEFAULT_FPS;
++				mode.htotal = width + 160;
++				mode.vtotal = height + 45;
++
++				pixel_clk = (u64)mode.htotal * mode.vtotal *
++					    LT6911_DEFAULT_FPS;
++				mode.pixel_clk = pixel_clk;
++				mode.link_freq = div_u64(pixel_clk * 16, mode.lanes);
++				break;
++
++			case LT6911UXC_HDMI_UNSTABLE:
++			default:
++				mode.height = 0;
++				mode.width = 0;
++				mode.htotal = 0;
++				mode.vtotal = 0;
++				mode.fps = 0;
++				mode.link_freq = 0;
++				mode.pixel_clk = 0;
++				ret = -ENOLINK;
++				break;
++			}
+ 		}
+@@ -565,3 +601,3 @@
+ 	/* The UXC firmware owns its always-on CSI transmitter configuration. */
+-	if (lt6911uxe->is_uxc) {
++	if (lt6911uxe->polled) {
+ 		ret = pm_runtime_resume_and_get(&client->dev);
+@@ -608,3 +644,3 @@
+ 
+-	if (lt6911uxe->is_uxc) {
++	if (lt6911uxe->polled) {
+ 		if (lt6911uxe_stop_uxc_polling(lt6911uxe, false))
+@@ -783,3 +819,3 @@
+ 	if (!ret && val == LT6911UXC_CHIP_ID) {
+-		lt6911uxe->is_uxc = true;
++		lt6911uxe->polled = true;
+ 		return 0;
+@@ -791,4 +827,8 @@
+ 	cci_write(lt6911uxe->regmap, REG_LT6911_ENABLE_I2C, 0x0, &ret);
+-	if (!ret && val == LT6911_CHIP_ID)
++	if (!ret && val == LT6911_CHIP_ID) {
++		lt6911uxe->polled = true;
++		lt6911uxe->is_c = true;
++		dev_info(dev, "LT6911C detected, polling D2 timings\n");
+ 		return 0;
++	}
+ 
+@@ -840,3 +880,3 @@
+ 
+-	if (lt6911uxe->irq_gpio && !lt6911uxe->is_uxc)
++	if (lt6911uxe->irq_gpio && !lt6911uxe->polled)
+ 		free_irq(gpiod_to_irq(lt6911uxe->irq_gpio), lt6911uxe);
+@@ -922,3 +962,3 @@
+ 	/* UXC has no HPD IRQ and refreshes its mode from query_dv_timings(). */
+-	if (lt6911uxe->irq_gpio && !lt6911uxe->is_uxc) {
++	if (lt6911uxe->irq_gpio && !lt6911uxe->polled) {
+ 		ret = request_threaded_irq(gpiod_to_irq(lt6911uxe->irq_gpio), NULL,
+@@ -942,3 +982,3 @@
+ free_irq:
+-	if (lt6911uxe->irq_gpio && !lt6911uxe->is_uxc)
++	if (lt6911uxe->irq_gpio && !lt6911uxe->polled)
+ 		free_irq(gpiod_to_irq(lt6911uxe->irq_gpio), lt6911uxe);

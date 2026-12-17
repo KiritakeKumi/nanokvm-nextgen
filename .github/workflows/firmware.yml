@@ -7,6 +7,22 @@ on:
 permissions:
   contents: read
 jobs:
+  bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-riscv64-linux-gnu bison flex libssl-dev libelf-dev bc kmod
+          bash scripts/build.sh --bridge
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sg2002-bridge
+          path: out/nano_lt6911c.ko
+          if-no-files-found: error
   firmware:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
