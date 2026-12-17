@@ -653,8 +653,8 @@ int main(int argc, char **argv) {
         continue;
 
 reset_csi:
-        // A CSI CRC/word-count error poisons the whole vb2 queue. Reset
-        // only the input, preserving encoder references and the WebRTC pipe.
+        // Reset the input after a fatal capture queue error, preserving
+        // encoder references and the WebRTC pipe.
         // Let the supervisor handle persistent faults or a disconnected HDMI.
         check(!recovered || ts - recovered > 1000000, "repeated CSI fault");
         recovered = ts;
