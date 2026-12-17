@@ -34,8 +34,17 @@ cp -r overlay "$w/root"
 root=$w/root
 mkdir -p "$root/www"
 cp -r "$w/controller/ui/dist" "$root/www/static"
-cp "$root/www/static/index.html" "$root/www/"
+cp "$w/controller/ui/LICENSE" "$root/www/static/LICENSE-UI"
+cp "$w/controller/crates/LICENSE" "$root/www/static/LICENSE-SERVER"
 chmod +x "$root/etc/init.d/S80nanokvm" "$root/usr/bin/"kvm-*
+
+fetch buildroot/buildroot "$br" buildroot
+cp board/buildroot.config "$w/defconfig"
+echo "BR2_ROOTFS_OVERLAY=\"$root\"" >> "$w/defconfig"
+echo "BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES=\"$base/board/busybox.config\"" >> "$w/defconfig"
+make -C "$w/buildroot" BR2_DEFCONFIG="$w/defconfig" defconfig
+make -C "$w/buildroot" BR2_JLEVEL="$jobs" libopenssl
+bash scripts/server.sh
 
 fetch georgewhewell/nixos-nanokvm "$ports" ports
 fetch RevySR/linux "$kernel" linux
@@ -75,14 +84,14 @@ fw=https://raw.githubusercontent.com/sophgo/ramdisk/1ec8fcb63a358c17c369bac38eb4
     install -Dm644 monet.bin "$root/lib/firmware/cnm/wave420l_codec_fw.bin"
 )
 
-fetch buildroot/buildroot "$br" buildroot
-cp board/buildroot.config "$w/defconfig"
-echo "BR2_ROOTFS_OVERLAY=\"$root\"" >> "$w/defconfig"
-echo "BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES=\"$base/board/busybox.config\"" >> "$w/defconfig"
-make -C "$w/buildroot" BR2_DEFCONFIG="$w/defconfig" defconfig
 make -C "$w/buildroot" BR2_JLEVEL="$jobs"
 cp "$w/buildroot/.config" out/buildroot.config
 test -x "$w/buildroot/output/target/usr/bin/v4l2-ctl"
 test -x "$w/buildroot/output/target/usr/bin/media-ctl"
-grep -qx CONFIG_HTTPD=y "$w"/buildroot/output/build/busybox-*/.config
+target=$w/buildroot/output/target
+test -x "$target/usr/sbin/dropbear"
+test -x "$target/etc/init.d/S50dropbear"
+test -x "$target/usr/bin/leafkvm-server"
+test -x "$target/usr/bin/nanokvm-capture"
+grep -qx 'BR2_TARGET_GENERIC_ROOT_PASSWD="root"' out/buildroot.config
 bash scripts/image.sh

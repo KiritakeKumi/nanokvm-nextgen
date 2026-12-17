@@ -3,12 +3,14 @@ case "$1" in
     start)
         modprobe coda-vpu || echo "CODA/JPU unavailable"
         modprobe wave4 || echo "Wave4 unavailable"
-        kvm-check > /www/hardware.txt 2>&1
-        start-stop-daemon -S -b -m -p /run/nanokvm-http.pid -x /bin/busybox \
-            -- httpd -f -p 80 -u nobody -h /www
+        umask 077
+        mkdir -p /userdata/leafkvm /userdata/leafkvm-files
+        start-stop-daemon -S -b -m -p /run/leafkvm.pid -x /usr/bin/leafkvm-server \
+            -- --frontend-dir /www/static --http-bind 0.0.0.0:80 \
+            --ethernet-interface eth0 --worker-threads 1 --blocking-threads 8
         ;;
     stop)
-        start-stop-daemon -K -p /run/nanokvm-http.pid
+        start-stop-daemon -K -p /run/leafkvm.pid
         ;;
     restart) "$0" stop && "$0" start ;;
     *) exit 1 ;;

@@ -22,7 +22,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-riscv64-linux-gnu bison flex libssl-dev libelf-dev \
             bc cpio rsync file unzip gettext libncurses-dev python3-setuptools \
-            u-boot-tools device-tree-compiler dosfstools mtools e2fsprogs fdisk kmod xz-utils
+            u-boot-tools device-tree-compiler dosfstools mtools e2fsprogs fdisk kmod xz-utils protobuf-compiler qemu-user
+          rustup target add riscv64gc-unknown-linux-gnu
       - name: Build UI, Linux, Buildroot and SD image
         run: bash scripts/build.sh
       - uses: actions/upload-artifact@v4
