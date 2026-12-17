@@ -1,6 +1,16 @@
 #!/bin/sh
 case "$1" in
     start)
+        # NanoKVM S15kvmhwd init_csi_hw: disconnect the digital functions
+        # on all five MIPI RX pairs before streaming. The stock FIP leaves
+        # RX pads at 0x16c, 0x170 and 0x18c in other modes on LT6911C units.
+        if grep -q 'sipeed,nanokvm' /proc/device-tree/compatible; then
+            for pad in 0x0300116c 0x03001170 0x03001174 0x03001178 0x0300117c \
+                       0x03001180 0x03001184 0x03001188 0x0300118c 0x03001190
+            do
+                devmem "$pad" 32 3 || exit 1
+            done
+        fi
         modprobe coda-vpu || echo "CODA/JPU unavailable"
         modprobe wave4 || echo "Wave4 unavailable"
         umask 077
