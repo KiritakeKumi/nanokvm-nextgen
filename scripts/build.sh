@@ -54,7 +54,8 @@ fetch RevySR/linux "$kernel" linux
     done
     grep -qx CONFIG_VIDEO_CODA=m .config
     grep -qx CONFIG_VIDEO_WAVE4_VPU=m .config
-    make -j"$jobs" Image modules sophgo/sg2002-nanokvm.dtb
+    make -j"$jobs" drivers/media/i2c/lt6911uxe.o drivers/media/platform/sophgo/sg2002-capture.o sophgo/sg2002-nanokvm.dtb
+    make -j"$jobs" Image modules
     make INSTALL_MOD_PATH="$root" INSTALL_MOD_STRIP=1 modules_install
     release=$(make -s kernelrelease)
     unlink "$root/lib/modules/$release/build" || :

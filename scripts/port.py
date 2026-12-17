@@ -19,3 +19,13 @@ for number in (13, 14, 15, 31, 32, 33, 34, 35, 37, 38):
     print('Applying', patch.name, flush=True)
     subprocess.run(['git', 'apply', '--whitespace=nowarn', '-'],
                    input=text.encode(), check=True)
+
+# Linux 7.4 takes optional client info before the subdevice state.
+bridge = Path("drivers/media/i2c/lt6911uxe.c")
+source = bridge.read_text()
+signature = "static int lt6911uxe_set_format(struct v4l2_subdev *sd,\n"
+call = "lt6911uxe_set_format(sd, state, &fmt)"
+if source.count(signature) != 2 or source.count(call) != 1:
+    raise ValueError("Unexpected LT6911UXE format API")
+source = source.replace(signature, signature + "\t\t\t\tconst struct v4l2_subdev_client_info *ci,\n", 1)
+bridge.write_text(source.replace(call, "lt6911uxe_set_format(sd, NULL, state, &fmt)"))
