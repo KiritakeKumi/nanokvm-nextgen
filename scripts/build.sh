@@ -12,9 +12,15 @@ ports=d51b3a30d6f04be867ba68a4e5888fc125deecb6
 
 fetch() {
     local repo=$1 rev=$2 target=$3
-    mkdir "$w/$target"
-    curl -fLsS --retry 4 "https://codeload.github.com/$repo/tar.gz/$rev" -o "$w/$target.tar.gz"
-    tar -xzf "$w/$target.tar.gz" --strip-components=1 -C "$w/$target"
+    echo "Fetching $repo at $rev"
+    git init -q "$w/$target"
+    (
+        cd "$w/$target"
+        git remote add origin "https://github.com/$repo.git"
+        git fetch -q --depth=1 --no-tags origin "$rev"
+        git checkout -q --detach FETCH_HEAD
+        test "$(git rev-parse HEAD)" = "$rev"
+    )
 }
 
 fetch leafkvm/controller "$ui" controller
