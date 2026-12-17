@@ -37,4 +37,5 @@ main.write_text(s)
 rtc = src / "transport/webrtc.rs"
 s = rtc.read_text()
 s = s[:s.index("    // Use the dedicated H.265 helper")] + s[s.index("    // BEST_EXPERIENCE enables"):]
-rtc.write_text(s)
+# The fixed-rate CODA encoder has no Rockchip auto-bitrate controller.
+rtc.write_text(s.replace("let auto = auto_bitrate::auto_mode();", "let auto = false;"))

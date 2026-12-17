@@ -1,0 +1,30 @@
+name: LeafKVM browser playback
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['backend/**', 'tests/**', 'scripts/build.sh', '.github/workflows/playback.yml']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  playback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare native test host
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler libssl-dev ffmpeg
+          rev=$(sed -n 's/^ui=//p' scripts/build.sh)
+          git init -q work/controller
+          git -C work/controller fetch --depth=1 https://github.com/leafkvm/controller "$rev"
+          git -C work/controller checkout --detach FETCH_HEAD
+      - name: Verify password login and decoded frames in Chrome
+        run: bash tests/web.sh
