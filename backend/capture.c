@@ -148,6 +148,10 @@ static struct v4l2_buffer dequeue(struct queue *q) {
         return (struct v4l2_buffer){.flags=V4L2_BUF_FLAG_ERROR};
     if (r <= 0 || !(p.revents & p.events)) {
         fprintf(stderr, "queue stalled fd=%d type=%u events=%x\n", q->fd, q->type, p.revents);
+        // A CSI queue can stall after a packet error that never re-synchronised.
+        // Hand it to the caller's input reset instead of dropping the stream.
+        if (q->fd == camera_fd)
+            return (struct v4l2_buffer){.flags=V4L2_BUF_FLAG_ERROR};
         exit(1);
     }
     struct v4l2_plane plane = {0};
@@ -581,6 +585,7 @@ int main(int argc, char **argv) {
           !pthread_create(&writer, NULL, drain, &job), "encoder worker");
     int started = 0;
     unsigned slot = 0;
+    unsigned faults = 0;
     uint64_t check_at = 0, recovered = 0;
     if (profile) {
         profile_wall = now_us();
@@ -590,6 +595,7 @@ int main(int argc, char **argv) {
         struct v4l2_buffer frame = dequeue(&csi);
         uint64_t ts = now_us();
         if (frame.flags & V4L2_BUF_FLAG_ERROR) goto reset_csi;
+        faults = 0;
         // While converting, CSI can fill every queued buffer. A full queue
         // stops advancing, so even its newest completed frame can be stale.
         // Return stale frames until CSI has delivered a recent one.
@@ -658,6 +664,12 @@ reset_csi:
         // Let the supervisor handle persistent faults or a disconnected HDMI.
         check(!recovered || ts - recovered > 1000000, "repeated CSI fault");
         recovered = ts;
+        // A stall now recovers in place, so bound the retries: a source that
+        // never comes back still has to reach the supervisor.
+        if (++faults >= 3) {
+            fprintf(stderr, "persistent CSI fault\n");
+            exit(1);
+        }
         IO(cam, VIDIOC_STREAMOFF, &csi.type);
         for (unsigned i = 0; i < csi.count; ++i) enqueue(&csi, i);
         IO(cam, VIDIOC_STREAMON, &csi.type);
